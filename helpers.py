@@ -226,7 +226,10 @@ def get_dir_size_recursive(path: Path):
 # ── File rendering helper ────────────────────────────────────────────────────
 
 def render_file(path: Path, rel: str):
-    from flask import render_template, send_file
+    from flask import render_template, send_file, redirect
+    # Tidsscheman öppnas i schemavyn (?raw=1 visar JSON-filen som vanligt).
+    if path.name.lower().endswith(".gantt.json") and request.args.get("raw") != "1":
+        return redirect(url_for("gantt.gantt_view", rel=rel))
     suffix = path.suffix.lower()
     crumbs = make_breadcrumbs(rel)
     up = parent_url(rel)

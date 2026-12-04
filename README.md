@@ -1,6 +1,6 @@
 # doc-harbor-server
 
-**Självhostad dokumenthanterare** med filträd, versionshistorik, Markdown- och HTML-redigering, Kanban-tavlor, att-göra-listor, grupper, backup och ett REST-API – i en enda Docker-container.
+**Självhostad dokumenthanterare** med filträd, versionshistorik, Markdown- och HTML-redigering, Kanban-tavlor, att-göra-listor, tidsscheman (Gantt), grupper, backup och ett REST-API – i en enda Docker-container.
 
 🌐 Webbplats: **https://doc-harbor.sandgren.one** · 📖 [Instruktioner](https://doc-harbor.sandgren.one/instruktioner) · 🆕 [Nyheter](https://doc-harbor.sandgren.one/nyheter)
 
@@ -130,7 +130,7 @@ Säkerhetsproblem rapporteras enligt [SECURITY.md](SECURITY.md). Bidrag är väl
 
 ## English
 
-**doc-harbor-server** is a self-hosted document manager with a folder tree, version history, Markdown and HTML editing, Kanban boards, todo lists, groups, backup and a REST API – all in a single Docker container.
+**doc-harbor-server** is a self-hosted document manager with a folder tree, version history, Markdown and HTML editing, Kanban boards, todo lists, schedules (Gantt charts), groups, backup and a REST API – all in a single Docker container.
 
 **Quick start:** download `docker-compose.yml` and `.env.example` (see the commands above), set `SECRET_KEY` in `.env` (`openssl rand -hex 32`), run `docker compose up -d`, then open `http://your-server:8090/setup` right away to choose the `admin` password. Create the data folder first and give it to the container user: `mkdir -p data && sudo chown 10001:10001 data` – the container runs as uid 10001, not root. Data is stored in `./data`. Put it behind a reverse proxy with HTTPS. Upgrade with `docker compose pull && docker compose up -d`. **Upgrading from a version before 2.3.13:** fetch the new `docker-compose.yml` and run `sudo chown -R 10001:10001 data` once before starting.
 

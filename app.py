@@ -86,6 +86,7 @@ def create_app():
     from routes.todo_routes import bp as todo_bp
     from routes.kanban_routes import bp as kanban_bp
     from routes.backup_routes import bp as backup_bp
+    from routes.gantt_routes import bp as gantt_bp
 
     app.register_blueprint(setup_bp)
     app.register_blueprint(auth_bp)
@@ -97,6 +98,7 @@ def create_app():
     app.register_blueprint(todo_bp)
     app.register_blueprint(kanban_bp)
     app.register_blueprint(backup_bp)
+    app.register_blueprint(gantt_bp)
 
     from config import ROOT, DB_PATH
     from db import check_storage_writable

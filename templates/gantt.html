@@ -1,0 +1,200 @@
+{% extends "base.html" %}
+{% block title %}doc-harbor - {{ name or 'Tidsscheman' }}{% endblock %}
+
+{% block extra_css %}
+main { max-width: 100% !important; width: 100% !important; padding: 0.75rem 1rem !important; display: flex; flex-direction: column; }
+footer { display: none; }
+
+/* ── Översikt ── */
+.gi-wrap { max-width: 900px; margin: 0 auto; width: 100%; }
+.gi-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 0.5rem 0 1rem; flex-wrap: wrap; }
+.gi-head h1 { font-size: 1.35rem; }
+.gi-section { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 1rem; overflow: hidden; }
+.gi-section h2 { font-size: 0.85rem; font-weight: 600; color: var(--text-muted); padding: 0.6rem 1rem; border-bottom: 1px solid var(--border); background: var(--bg); overflow-wrap: anywhere; }
+.gi-item { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.55rem 1rem; border-bottom: 1px solid var(--border); text-decoration: none; color: var(--text); }
+.gi-item:last-child { border-bottom: none; }
+.gi-item:hover { background: var(--hover-bg); }
+.gi-item .gi-name { font-weight: 500; overflow-wrap: anywhere; }
+.gi-item .gi-folder { font-size: 0.78rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.gi-empty { padding: 0.7rem 1rem; color: var(--text-muted); font-style: italic; font-size: 0.88rem; }
+
+/* ── Schemavyn ── */
+.g-top { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.g-title { font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
+.g-title[contenteditable="true"] { outline: none; border-bottom: 1px dashed var(--border); }
+.g-status { font-size: 0.78rem; color: var(--text-muted); padding: 0.1rem 0.5rem; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
+.g-status.saving { color: #9a6700; border-color: #d4a72c; }
+.g-status.error { color: #cf222e; border-color: #cf222e; }
+.g-links { margin-left: auto; display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.g-links a { font-size: 0.8rem; }
+.g-toolbar { display: flex; align-items: center; gap: 0.3rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.g-toolbar .btn { padding: 0.25rem 0.55rem; font-size: 0.8rem; }
+.g-toolbar .btn[disabled] { opacity: 0.45; cursor: default; }
+.g-toolbar .btn.active { background: var(--active-bg); border-color: var(--accent); color: var(--accent); }
+.g-sep { width: 1px; height: 1.4rem; background: var(--border); margin: 0 0.25rem; }
+.g-tabs { display: flex; gap: 0.25rem; margin-left: auto; }
+.g-errors { font-size: 0.8rem; color: #cf222e; margin-bottom: 0.4rem; }
+
+.g-main { flex: 1; display: flex; min-height: 320px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow: hidden; position: relative; }
+.g-left { display: flex; flex-direction: column; flex: 0 0 auto; width: min(800px, 52vw); min-width: 120px; max-width: 85%; overflow: hidden; }
+.g-split { flex: 0 0 6px; cursor: col-resize; background: var(--border); opacity: 0.6; touch-action: none; }
+.g-split:hover { opacity: 1; background: var(--accent); }
+.g-right { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
+.g-head { flex: 0 0 auto; height: 44px; overflow: hidden; border-bottom: 1px solid var(--border); background: var(--bg); }
+.g-body { flex: 1; overflow: auto; position: relative; }
+.g-left .g-body { overflow-y: auto; overflow-x: auto; scrollbar-width: none; }
+.g-left .g-body::-webkit-scrollbar { display: none; }
+
+.g-row, .g-hrow { display: flex; height: 28px; align-items: stretch; }
+.g-hrow { height: 44px; font-size: 0.74rem; font-weight: 600; color: var(--text-muted); }
+.g-row { border-bottom: 1px solid var(--border); font-size: 0.82rem; cursor: default; }
+.g-row.sel { background: var(--active-bg); }
+.g-row.summary { font-weight: 700; }
+.g-c { flex: 0 0 auto; padding: 0 0.4rem; display: flex; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-right: 1px solid var(--border); }
+.g-hrow .g-c { align-items: flex-end; padding-bottom: 0.35rem; }
+.g-c.num { justify-content: flex-end; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.g-c.r { justify-content: flex-end; font-variant-numeric: tabular-nums; }
+.g-c .txt { overflow: hidden; text-overflow: ellipsis; }
+.g-c.edit-ok:hover { background: var(--hover-bg); }
+.g-c input, .g-c select { width: 100%; font: inherit; font-weight: 400; border: 1px solid var(--accent); border-radius: 3px; padding: 0 0.25rem; height: 24px; background: var(--surface); color: var(--text); }
+.g-tog { width: 1.1rem; flex: 0 0 1.1rem; text-align: center; cursor: pointer; color: var(--text-muted); user-select: none; }
+.g-ico { font-size: 0.72rem; margin-left: 0.2rem; }
+.col-id { width: 38px; } .col-info { width: 34px; justify-content: center; } .col-wbs { width: 52px; }
+.col-name { width: 230px; } .col-dur { width: 78px; } .col-start, .col-finish { width: 96px; }
+.col-pred { width: 96px; } .col-pct { width: 54px; }
+
+.g-chart svg { display: block; }
+.g-chart text { font-size: 11px; fill: var(--text); }
+.g-scale text { font-size: 11px; fill: var(--text-muted); }
+.g-scale .top { font-weight: 600; fill: var(--text); }
+.g-bar { fill: #4f8ff7; cursor: grab; }
+.g-bar.manual { fill: #3fb6a8; }
+.g-bar-prog { fill: #1f5fd1; pointer-events: none; }
+.g-bar.manual + .g-bar-prog { fill: #217f74; }
+.g-sum { fill: #3d444d; }
+html.dark .g-sum { fill: #c9d1d9; }
+.g-ms { fill: #3d444d; cursor: grab; }
+html.dark .g-ms { fill: #e6edf3; }
+.g-dep { fill: none; stroke: #6e7781; stroke-width: 1.2; }
+.g-dep.hl { stroke: var(--accent); stroke-width: 2; }
+.g-off { fill: rgba(127,127,127,0.10); }
+.g-today { stroke: #cf222e; stroke-width: 1.5; stroke-dasharray: 4 3; }
+.g-rowsel { fill: var(--active-bg); }
+.g-grid { stroke: var(--border); stroke-width: 1; }
+.g-handle { fill: transparent; cursor: ew-resize; }
+.g-link { fill: var(--surface); stroke: var(--accent); stroke-width: 1.5; cursor: crosshair; opacity: 0; }
+.g-taskgrp:hover .g-link, .g-taskgrp.linking .g-link { opacity: 1; }
+.g-warn { fill: #d29922; }
+.g-ghost { fill: none; stroke: var(--accent); stroke-dasharray: 4 3; stroke-width: 1.5; pointer-events: none; }
+.g-tip { position: fixed; z-index: 3000; pointer-events: none; background: #1f2937; color: #fff; font-size: 0.78rem; padding: 0.35rem 0.55rem; border-radius: 6px; white-space: pre-line; max-width: 320px; box-shadow: 0 4px 14px rgba(0,0,0,0.25); }
+
+/* ── Kalenderfliken ── */
+.g-cal { flex: 1; overflow: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.g-cal h3 { font-size: 0.95rem; margin: 1rem 0 0.5rem; }
+.g-cal h3:first-child { margin-top: 0; }
+.g-cal label { font-size: 0.88rem; display: inline-flex; gap: 0.35rem; align-items: center; margin-right: 0.9rem; }
+.g-cal input[type=text], .g-cal input[type=date] { padding: 0.3rem 0.4rem; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.88rem; }
+.g-cal table { border-collapse: collapse; font-size: 0.85rem; margin-top: 0.4rem; }
+.g-cal td, .g-cal th { border: 1px solid var(--border); padding: 0.3rem 0.5rem; text-align: left; }
+.g-cal .hint { font-size: 0.8rem; color: var(--text-muted); margin-top: 0.3rem; }
+
+/* ── Uppgiftsdialog ── */
+.g-form { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.45rem 0.6rem; align-items: center; font-size: 0.88rem; }
+.g-form input, .g-form select, .g-form textarea { width: 100%; padding: 0.3rem 0.4rem; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.88rem; }
+.g-form textarea { min-height: 4.5rem; resize: vertical; }
+.g-form .full { grid-column: 1 / -1; }
+.g-preds { display: flex; flex-direction: column; gap: 0.3rem; }
+.g-pred { display: grid; grid-template-columns: 1fr 4.2rem 4rem 1.8rem; gap: 0.3rem; }
+.dhm-dialog.g-wide { width: min(560px, 94vw); }
+.g-warnbox { background: rgba(210,153,34,0.15); border-radius: 6px; padding: 0.4rem 0.6rem; font-size: 0.82rem; }
+
+@media (max-width: 760px) {
+  main { padding: 0.5rem !important; }
+  .g-left { width: 48vw; }
+  .col-wbs, .col-start, .col-finish, .col-pred, .col-info { display: none !important; }
+  .col-name { width: 150px; }
+  .g-links { margin-left: 0; }
+  .g-tabs { margin-left: 0; }
+}
+
+@media print {
+  @page { size: A3 landscape; margin: 10mm; }
+  header, .g-toolbar, .g-links, .g-split, .g-status, .update-banner { display: none !important; }
+  main { padding: 0 !important; }
+  .g-main { border: none; overflow: visible; }
+  .g-body, .g-head, .g-left, .g-right { overflow: visible !important; }
+  .g-left { width: auto !important; }
+}
+{% endblock %}
+
+{% block content %}
+<script type="application/json" id="gantt-config">{{ {"rel": rel, "name": name, "canEdit": can_edit, "user": request.username}|tojson }}</script>
+{% if rel %}
+<div class="g-top">
+  <span class="g-title" id="g-title"></span>
+  <span id="g-place"></span>
+  <span class="g-status" id="g-status">Laddar…</span>
+  <div class="g-links">
+    <a class="btn" href="/gantt">📅 Alla scheman</a>
+    <a class="btn" href="{{ url_for('file.history_view', rel=rel) }}">🕘 Historik</a>
+    <a class="btn" href="{{ url_for('file.browse_view', rel=rel, raw=1) }}" title="Visa filen som JSON">{ } JSON</a>
+    <button class="btn" type="button" onclick="window.print()">🖨 Skriv ut</button>
+  </div>
+</div>
+<div class="g-toolbar" id="g-toolbar">
+  {% if can_edit %}
+  <button class="btn" data-act="add" title="Ny uppgift under markerad rad (Insert)">＋ Uppgift</button>
+  <button class="btn" data-act="milestone" title="Ny milstolpe">◆ Milstolpe</button>
+  <button class="btn" data-act="outdent" title="Flytta ut en nivå (Alt+Shift+←)">⇤</button>
+  <button class="btn" data-act="indent" title="Flytta in en nivå (Alt+Shift+→)">⇥</button>
+  <button class="btn" data-act="up" title="Flytta upp (Alt+↑)">↑</button>
+  <button class="btn" data-act="down" title="Flytta ned (Alt+↓)">↓</button>
+  <button class="btn" data-act="link" title="Koppla markerade uppgifter i ordning (slut–start)">🔗 Koppla</button>
+  <button class="btn" data-act="unlink" title="Ta bort kopplingarna mellan markerade uppgifter">⛓ Koppla från</button>
+  <button class="btn" data-act="info" title="Uppgiftsinformation (dubbelklicka på en rad)">ℹ Info</button>
+  <button class="btn" data-act="delete" title="Ta bort markerade (Delete)">🗑</button>
+  <span class="g-sep"></span>
+  <button class="btn" data-act="undo" title="Ångra (Ctrl+Z)">↶</button>
+  <button class="btn" data-act="redo" title="Gör om (Ctrl+Y)">↷</button>
+  <span class="g-sep"></span>
+  {% endif %}
+  <button class="btn" data-zoom="day">Dag</button>
+  <button class="btn" data-zoom="week">Vecka</button>
+  <button class="btn" data-zoom="month">Månad</button>
+  <button class="btn" data-zoom="quarter">Kvartal</button>
+  <button class="btn" data-act="today" title="Rulla till idag">Idag</button>
+  <div class="g-tabs">
+    <button class="btn active" data-tab="gantt">📊 Gantt</button>
+    <button class="btn" data-tab="calendar">🗓 Kalender</button>
+  </div>
+</div>
+<div class="g-errors" id="g-errors"></div>
+<div class="g-main" id="g-main" tabindex="0">
+  <div class="g-left" id="g-left">
+    <div class="g-head" id="g-thead"></div>
+    <div class="g-body" id="g-tbody"></div>
+  </div>
+  <div class="g-split" id="g-split" title="Dra för att ändra bredd"></div>
+  <div class="g-right">
+    <div class="g-head g-scale" id="g-chead"></div>
+    <div class="g-body g-chart" id="g-cbody"></div>
+  </div>
+</div>
+<div class="g-cal" id="g-cal" style="display:none"></div>
+{% else %}
+<div class="gi-wrap">
+  <div class="gi-head">
+    <h1>📅 Tidsscheman</h1>
+    {% if can_edit %}<button class="btn btn-primary" id="gi-new">＋ Nytt tidsschema</button>{% endif %}
+  </div>
+  <div id="gi-list"><p class="gi-empty">Laddar…</p></div>
+  <p style="font-size:0.82rem;color:var(--text-muted);margin-top:0.5rem;">
+    Ett tidsschema är en fil (<code>.gantt.json</code>) i filträdet. Scheman i en grupps mapp delas med gruppen.
+    Du kan också skapa ett schema i valfri mapp med <strong>📅 Nytt tidsschema</strong> i filträdet.
+  </p>
+</div>
+{% endif %}
+<script src="{{ url_for('static', filename='modules.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='gantt-engine.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='gantt-ui.js') }}?v={{ app_version }}"></script>
+{% endblock %}

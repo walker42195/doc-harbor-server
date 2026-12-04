@@ -526,6 +526,20 @@ main {
     <div class="sidebar-section">
       <div class="sidebar-section-header">
         <div class="sidebar-section-title">
+          <span class="sidebar-toggle-arrow" id="arrow-sec-gantt" onclick="toggleDirSidebarSection('sec-gantt')">►</span>
+          <span onclick="window.location.href='/gantt'" style="cursor:pointer;flex:1;">📅 Tidsscheman</span>
+        </div>
+      </div>
+      <div class="sidebar-section-body" id="sec-gantt">
+        <div id="sidebar-gantt-tree" class="folder-tree">
+          <p style="font-size:0.8rem;color:var(--text-muted);">Laddar...</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar-section">
+      <div class="sidebar-section-header">
+        <div class="sidebar-section-title">
           <span class="sidebar-toggle-arrow" id="arrow-sec-group" onclick="toggleDirSidebarSection('sec-group')">►</span>
           <span onclick="toggleDirSidebarSection('sec-group')" style="cursor:pointer;flex:1;">👥 Mina grupper</span>
         </div>
@@ -566,6 +580,7 @@ main {
         <button id="btn-delete-selected" class="btn" style="display:none; background-color:#fff0f0; color:#cf222e; border-color:#cf222e;" onclick="deleteSelected()">🗑 Radera markerade</button>
         <button class="btn btn-new" onclick="openModal('modal-file')">+ Ny fil</button>
         <button class="btn" onclick="openModal('modal-dir')">📁 Ny mapp</button>
+        <button class="btn" onclick="newGanttHere()" title="Nytt tidsschema (Gantt) i den här mappen">📅 Nytt tidsschema</button>
         {% endif %}
       </div>
     </div>
@@ -621,6 +636,8 @@ main {
                 <i class="icon">💻</i>
               {% elif e.name.endswith(('.sh', '.bash', '.zsh')) %}
                 <i class="icon">⚙</i>
+              {% elif e.name.lower().endswith('.gantt.json') %}
+                <i class="icon">📅</i>
               {% elif e.name.endswith(('.json', '.yaml', '.yml', '.toml')) %}
                 <i class="icon">🔧</i>
               {% else %}
@@ -677,6 +694,7 @@ main {
     {% if request.user_role != 'read-only' %}
     <li id="ctx-newfile" class="bg-action">📄 Ny fil</li>
     <li id="ctx-newdir" class="bg-action">📁 Ny mapp</li>
+    <li id="ctx-newgantt" class="bg-action">📅 Nytt tidsschema</li>
     <li id="ctx-paste" class="bg-action">📥 Klistra in</li>
     {% endif %}
   </ul>
@@ -1370,6 +1388,14 @@ if (ctxNewFile) {
   });
 }
 
+const ctxNewGantt = document.getElementById('ctx-newgantt');
+if (ctxNewGantt) {
+  ctxNewGantt.addEventListener('click', function() {
+    contextMenu.style.display = 'none';
+    newGanttHere();
+  });
+}
+
 const ctxNewDir = document.getElementById('ctx-newdir');
 if (ctxNewDir) {
   ctxNewDir.addEventListener('click', function() {
@@ -2027,6 +2053,7 @@ function toggleDirSidebarSection(secId) {
   const arrow = document.getElementById('arrow-' + secId);
   if (!body) return;
   const isExpanded = body.classList.toggle('expanded');
+  if (isExpanded && secId === 'sec-gantt') initSidebarGantt();
   if (arrow) {
     arrow.textContent = isExpanded ? '▼' : '►';
   }
@@ -2036,7 +2063,7 @@ function toggleDirSidebarSection(secId) {
 }
 
 function restoreSidebarSections(defaultActiveSecId) {
-  const sections = ['sec-tree', 'sec-todo', 'sec-kanban', 'sec-group'];
+  const sections = ['sec-tree', 'sec-todo', 'sec-kanban', 'sec-gantt', 'sec-group'];
   sections.forEach(secId => {
     const body = document.getElementById(secId);
     const arrow = document.getElementById('arrow-' + secId);
@@ -2087,6 +2114,68 @@ async function initSidebarTodoAndKanban() {
   }
 }
 
+// Tidsscheman i sidomenyn. Listan kräver en genomsökning av mapparna, så den
+// hämtas bara när sektionen är utfälld.
+let sidebarGanttLoaded = false;
+async function initSidebarGantt() {
+  if (sidebarGanttLoaded) return;
+  sidebarGanttLoaded = true;
+  const container = document.getElementById('sidebar-gantt-tree');
+  if (!container) return;
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  try {
+    const r = await fetch('/api/gantt');
+    if (!r.ok) throw new Error(r.status);
+    const data = await r.json();
+    const ul = mk('ul', 'tree-list');
+    const hasGroups = data.groups.length > 0;
+    const header = (icon, text) => { const h = mk('li', 'dhm-group-header'); h.append(mk('span', null, icon), mk('span', null, text)); ul.appendChild(h); };
+    const item = it => {
+      const li = mk('li', 'tree-item');
+      const hd = mk('div', 'tree-header' + (it.rel === currentRel ? ' active' : ''));
+      hd.appendChild(mk('span', 'tree-icon', '📅'));
+      const a = mk('a', 'tree-name', it.name);
+      a.href = '/gantt/' + it.rel.split('/').map(encodeURIComponent).join('/');
+      if (it.folder) a.title = it.folder;
+      hd.appendChild(a);
+      li.appendChild(hd);
+      ul.appendChild(li);
+    };
+    if (hasGroups) header('🔒', 'Mina');
+    data.personal.forEach(item);
+    if (!data.personal.length) ul.appendChild(mk('li', 'dhm-empty', hasGroups ? 'Inga' : 'Inga tidsscheman ännu'));
+    data.groups.forEach(g => {
+      header('👥', g.group_name);
+      if (!g.items.length) ul.appendChild(mk('li', 'dhm-empty', 'Inga ännu'));
+      g.items.forEach(item);
+    });
+    container.replaceChildren(ul);
+  } catch (e) {
+    container.replaceChildren(mk('p', 'dhm-empty', 'Kunde inte hämta tidsscheman'));
+  }
+}
+
+async function newGanttHere() {
+  const r = await DHModules.dialog('Nytt tidsschema', 'Schemat skapas som en fil (.gantt.json) i den här mappen.', d => {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Namn, t.ex. Projekt X';
+    input.style.cssText = 'width:100%;padding:0.45rem;font-size:0.95rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);';
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); d.querySelector('.dhm-actions .btn-primary').click(); } });
+    d.appendChild(input);
+    setTimeout(() => input.focus(), 0);
+    return input;
+  }, [{ label: 'Avbryt', value: null }, { label: 'Skapa', value: 'ok', primary: true }]);
+  if (r.value !== 'ok' || !r.ctx.value.trim()) return;
+  const res = await fetch('/api/gantt/create', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: r.ctx.value.trim(), dir: currentRel || '' }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) { DHModules.toast(j.error || 'Kunde inte skapa schemat'); return; }
+  window.location.href = '/gantt/' + j.rel.split('/').map(encodeURIComponent).join('/');
+}
+
 // Start tree rendering on load
 document.addEventListener('DOMContentLoaded', async function() {
   restoreSidebarSections('sec-tree');
@@ -2095,6 +2184,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   // Träden ritas direkt ur cachen; gruppnamnen hämtas parallellt.
   translateGroupFoldersInTable();
   const treesReady = Promise.all([initFolderTree(), initGroupTree(), initSidebarTodoAndKanban()]);
+  if (document.getElementById('sec-gantt') && document.getElementById('sec-gantt').classList.contains('expanded')) initSidebarGantt();
   restoreSidebarScroll();
   fetchAndPopulateGroups().then(translateGroupFoldersInTable);
   treesReady.then(() => {
