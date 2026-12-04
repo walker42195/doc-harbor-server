@@ -449,6 +449,15 @@ main {
   border-radius: 8px;
   padding: 0.75rem;
 }
+/* Smala skärmar: sidomenyn överst, verktygsknapparna radbryts */
+@media (max-width: 760px) {
+  main { padding: 0.6rem !important; }
+  .app-container { flex-direction: column; gap: 0.75rem; }
+  .app-sidebar { width: 100%; min-width: 0; }
+  .kanban-main { min-width: 0; }
+  .kanban-topbar { flex-wrap: wrap; gap: 0.5rem; }
+  .kanban-title-area { flex-wrap: wrap; min-width: 0; }
+}
 {% endblock %}
 
 {% block content %}
@@ -489,6 +498,7 @@ main {
           <input type="text" class="quick-add-input" id="sidebar-new-todo" placeholder="+ Ny Todo-lista..." required>
           <button class="btn btn-primary" type="submit" style="padding:0.2rem 0.5rem;font-size:0.8rem;">+</button>
         </form>
+        <select class="dhm-place" id="sidebar-new-todo-place" title="Var listan skapas" style="display:none;margin-top:0.3rem;"></select>
         {% endif %}
       </div>
     </div>
@@ -510,6 +520,7 @@ main {
           <input type="text" class="quick-add-input" id="sidebar-new-kanban" placeholder="+ Ny Kanban-tavla..." required>
           <button class="btn btn-primary" type="submit" style="padding:0.2rem 0.5rem;font-size:0.8rem;">+</button>
         </form>
+        <select class="dhm-place" id="sidebar-new-kanban-place" title="Var tavlan skapas" style="display:none;margin-top:0.3rem;"></select>
         {% endif %}
       </div>
     </div>
@@ -521,6 +532,7 @@ main {
     <div class="kanban-topbar">
       <div class="kanban-title-area">
         <h2 id="board-title-display">Laddar tavla...</h2>
+        <span id="board-group-badge" class="dhm-badge" style="display:none;"></span>
         {% if request.user_role != 'read-only' %}
         <button class="sidebar-btn-icon" onclick="promptRenameBoard()" title="Döp om tavla" style="font-size:1rem;padding:4px 8px;">✏️</button>
         {% endif %}
@@ -529,6 +541,7 @@ main {
       {% if request.user_role != 'read-only' %}
       <div style="display:flex;gap:0.5rem;align-items:center;">
         <button class="btn btn-primary" onclick="promptAddColumn()">+ Ny kolumn</button>
+        <button class="btn" id="share-board-btn" onclick="moveActiveBoard()" style="display:none;">👥 Dela</button>
         <button class="btn" onclick="deleteActiveBoard()" style="color:#cf222e;border-color:rgba(207,34,46,0.2);">Ta bort tavla</button>
       </div>
       {% endif %}
@@ -559,14 +572,19 @@ main {
   </div>
 </div>
 
+<script src="{{ url_for('static', filename='modules.js') }}?v={{ app_version }}"></script>
 <script>
   let activeBoardName = '';
+  let activeGroup = null;     // null = personlig tavla, annars grupp-id
+  let boardVersion = null;    // filens version vid senaste laddning/sparning (konfliktkontroll)
   let boardData = { title: '', columns: [] };
+  let kanbanListing = { personal: [], groups: [] };
   let editingCardRef = null;
   let isReadOnly = {{ 'true' if request.user_role == 'read-only' else 'false' }};
   let currentDragType = null; // 'card' or 'column'
   let draggedCardInfo = null; // { cardId, sourceColId }
   let draggedColId = null; // column id
+  const LAST_KEY = 'doc_harbor_last_kanban_board';
 
   // Section Toggle Function (Fälla in/ut)
   function toggleSidebarSection(secId) {
@@ -611,7 +629,7 @@ main {
   }
 
   // Sidebar Loading
-  async function loadSidebarLists() {
+  async function loadSidebarLists(initial = false) {
     // Load Folder tree in sidebar
     try {
       const res = await fetch('/api/browse');
@@ -626,7 +644,10 @@ main {
           dirs.forEach(dir => {
             const item = document.createElement('div');
             item.className = 'sidebar-list-item';
-            item.innerHTML = `<span onclick="window.location.href='/browse/${encodeURIComponent(dir.rel)}'">📁 ${dir.name}</span>`;
+            const span = document.createElement('span');
+            span.textContent = '📁 ' + dir.name;
+            span.onclick = () => { window.location.href = '/browse/' + encodeURIComponent(dir.rel); };
+            item.appendChild(span);
             container.appendChild(item);
           });
         }
@@ -635,58 +656,81 @@ main {
 
     // Load Todos in sidebar
     try {
-      const res = await fetch('/api/todo');
-      const data = await res.json();
-      const container = document.getElementById('sidebar-todo-list');
-      container.innerHTML = '';
-      (data.lists || []).forEach(name => {
-        const item = document.createElement('div');
-        item.className = 'sidebar-list-item';
-        item.innerHTML = `
-          <span onclick="window.location.href='/todo?list=${encodeURIComponent(name)}'">📝 ${name}</span>
-          ${!isReadOnly ? `
-          <div class="sidebar-item-actions">
-            <button class="sidebar-btn-icon" onclick="renameTodoFromSidebar(event, '${name}')" title="Döp om">✏️</button>
-          </div>` : ''}
-        `;
-        container.appendChild(item);
-      });
+      const todoListing = await DHModules.fetchListing('todo');
+      DHModules.renderSidebar(document.getElementById('sidebar-todo-list'), 'todo', todoListing,
+        { readOnly: isReadOnly, allowDelete: false, onChanged: () => loadSidebarLists() });
+      DHModules.fillPlaceSelect(document.getElementById('sidebar-new-todo-place'), todoListing);
     } catch(e) { console.error(e); }
 
     // Load Kanban in sidebar
     try {
-      const res = await fetch('/api/kanban');
-      const data = await res.json();
-      const container = document.getElementById('sidebar-kanban-list');
-      container.innerHTML = '';
-      const boards = data.boards || [];
-      boards.forEach(name => {
-        const item = document.createElement('div');
-        item.className = `sidebar-list-item${name === activeBoardName ? ' active' : ''}`;
-        item.innerHTML = `
-          <span onclick="selectBoard('${name}')" style="flex:1;">📋 ${name}</span>
-          ${!isReadOnly ? `
-          <div class="sidebar-item-actions">
-            <button class="sidebar-btn-icon" onclick="renameKanbanFromSidebar(event, '${name}')" title="Döp om">✏️</button>
-            <button class="sidebar-btn-icon danger" onclick="deleteKanbanFromSidebar(event, '${name}')" title="Radera">&times;</button>
-          </div>` : ''}
-        `;
-        container.appendChild(item);
-      });
+      kanbanListing = await DHModules.fetchListing('kanban');
+      renderKanbanSidebar();
+      DHModules.fillPlaceSelect(document.getElementById('sidebar-new-kanban-place'), kanbanListing, activeGroup);
 
-      // Handle initial board selection from URL query, localStorage or first board
-      const urlParams = new URLSearchParams(window.location.search);
-      const paramBoard = urlParams.get('board');
-      let savedBoard = null;
-      try { savedBoard = localStorage.getItem('doc_harbor_last_kanban_board'); } catch (_) {}
-      if (paramBoard && boards.includes(paramBoard)) {
-        selectBoard(paramBoard);
-      } else if (savedBoard && boards.includes(savedBoard)) {
-        selectBoard(savedBoard);
-      } else if (boards.length > 0 && !activeBoardName) {
-        selectBoard(boards[0]);
+      if (initial) {
+        // Initial board selection: URL query, localStorage or first board
+        const urlParams = new URLSearchParams(window.location.search);
+        const paramBoard = urlParams.get('board');
+        const paramGroup = urlParams.get('group') || null;
+        const saved = DHModules.loadLast(LAST_KEY);
+        if (paramBoard && DHModules.contains(kanbanListing, paramBoard, paramGroup)) {
+          selectBoard(paramBoard, paramGroup);
+        } else if (saved && DHModules.contains(kanbanListing, saved.name, saved.group)) {
+          selectBoard(saved.name, saved.group);
+        } else {
+          selectFirstBoard();
+        }
+      } else if (activeBoardName && !DHModules.contains(kanbanListing, activeBoardName, activeGroup)) {
+        selectFirstBoard();
       }
+      updateBoardHeader();
     } catch(e) { console.error(e); }
+  }
+
+  function selectFirstBoard() {
+    if (kanbanListing.personal.length > 0) return selectBoard(kanbanListing.personal[0], null);
+    const g = kanbanListing.groups.find(x => x.items.length > 0);
+    if (g) return selectBoard(g.items[0], g.id);
+    activeBoardName = '';
+    activeGroup = null;
+    boardData = { title: '', columns: [] };
+    document.getElementById('board-title-display').textContent = 'Ingen tavla';
+    document.getElementById('board-columns-container').innerHTML = '';
+    updateBoardHeader();
+  }
+
+  function renderKanbanSidebar() {
+    DHModules.renderSidebar(document.getElementById('sidebar-kanban-list'), 'kanban', kanbanListing, {
+      active: { name: activeBoardName, group: activeGroup },
+      readOnly: isReadOnly,
+      onSelect: (name, group) => selectBoard(name, group),
+      onChanged: onBoardChanged,
+    });
+  }
+
+  async function onBoardChanged(info) {
+    const isActive = info.name === activeBoardName && (info.group || null) === activeGroup;
+    if (isActive && info.action === 'rename') activeBoardName = info.newName;
+    if (isActive && info.action === 'move') activeGroup = info.newGroup || null;
+    if (isActive && info.action === 'delete') { activeBoardName = ''; activeGroup = null; }
+    await loadSidebarLists();
+    if (isActive && activeBoardName) selectBoard(activeBoardName, activeGroup);
+  }
+
+  function updateBoardHeader() {
+    const badge = document.getElementById('board-group-badge');
+    if (activeBoardName && activeGroup) {
+      badge.textContent = '👥 ' + (DHModules.groupName(kanbanListing, activeGroup) || 'Grupp');
+      badge.style.display = '';
+    } else {
+      badge.style.display = 'none';
+    }
+    const shareBtn = document.getElementById('share-board-btn');
+    if (shareBtn) {
+      shareBtn.style.display = activeBoardName && kanbanListing.groups.length ? '' : 'none';
+      shareBtn.textContent = activeGroup ? '👥 Flytta' : '👥 Dela';
+    }
   }
 
   async function createTodoFromSidebar(e) {
@@ -694,34 +738,12 @@ main {
     const input = document.getElementById('sidebar-new-todo');
     const name = input.value.trim();
     if (!name) return;
+    const group = document.getElementById('sidebar-new-todo-place').value || null;
     try {
-      const res = await fetch('/api/todo/create', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ name })
-      });
-      const data = await res.json();
-      if (data.success) {
-        input.value = '';
-        window.location.href = `/todo?list=${encodeURIComponent(data.name)}`;
-      } else alert(data.error || 'Fel');
-    } catch(err) { alert('Nätverksfel'); }
-  }
-
-  async function renameTodoFromSidebar(e, oldName) {
-    e.stopPropagation();
-    const newName = prompt(`Döp om Todo-listan "${oldName}" till:`, oldName);
-    if (!newName || newName.trim() === oldName) return;
-    try {
-      const res = await fetch(`/api/todo/${encodeURIComponent(oldName)}/rename`, {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ new_name: newName.trim() })
-      });
-      const data = await res.json();
-      if (data.success) loadSidebarLists();
-      else alert(data.error || 'Kunde inte döpa om');
-    } catch(err) { alert('Nätverksfel'); }
+      const data = await DHModules.create('todo', name, group);
+      input.value = '';
+      window.location.href = DHModules.itemUrl('todo', data.name, data.group);
+    } catch(err) { alert(err.message || 'Nätverksfel'); }
   }
 
   async function createKanbanFromSidebar(e) {
@@ -729,68 +751,34 @@ main {
     const input = document.getElementById('sidebar-new-kanban');
     const name = input.value.trim();
     if (!name) return;
+    const group = document.getElementById('sidebar-new-kanban-place').value || null;
     try {
-      const res = await fetch('/api/kanban/create', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ name })
-      });
-      const data = await res.json();
-      if (data.success) {
-        input.value = '';
-        await loadSidebarLists();
-        selectBoard(data.name);
-      } else alert(data.error || 'Fel');
-    } catch(err) { alert('Nätverksfel'); }
+      const data = await DHModules.create('kanban', name, group);
+      input.value = '';
+      activeBoardName = data.name;
+      activeGroup = data.group || null;
+      await loadSidebarLists();
+      selectBoard(data.name, data.group || null);
+    } catch(err) { alert(err.message || 'Nätverksfel'); }
   }
 
-  async function renameKanbanFromSidebar(e, oldName) {
-    e.stopPropagation();
-    const newName = prompt(`Döp om Kanban-tavlan "${oldName}" till:`, oldName);
-    if (!newName || newName.trim() === oldName) return;
-    try {
-      const res = await fetch(`/api/kanban/${encodeURIComponent(oldName)}/rename`, {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ new_name: newName.trim() })
-      });
-      const data = await res.json();
-      if (data.success) {
-        if (activeBoardName === oldName) activeBoardName = data.name;
-        await loadSidebarLists();
-      } else alert(data.error || 'Kunde inte döpa om');
-    } catch(err) { alert('Nätverksfel'); }
-  }
-
-  async function deleteKanbanFromSidebar(e, name) {
-    e.stopPropagation();
-    if (!confirm(`Vill du radera Kanban-tavlan "${name}"?`)) return;
-    try {
-      const res = await fetch(`/api/kanban/${encodeURIComponent(name)}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (data.success) {
-        if (activeBoardName === name) activeBoardName = '';
-        await loadSidebarLists();
-      } else alert(data.error || 'Fel');
-    } catch(err) { alert('Nätverksfel'); }
-  }
-
-  async function selectBoard(name) {
+  async function selectBoard(name, group = null) {
     activeBoardName = name;
-    try { localStorage.setItem('doc_harbor_last_kanban_board', name); } catch (_) {}
-    history.replaceState(null, '', `/kanban?board=${encodeURIComponent(name)}`);
-    document.querySelectorAll('#sidebar-kanban-list .sidebar-list-item').forEach(el => {
-      if (el.textContent.includes(name)) el.classList.add('active');
-      else el.classList.remove('active');
-    });
+    activeGroup = group || null;
+    boardVersion = null;
+    DHModules.storeLast(LAST_KEY, name, activeGroup);
+    history.replaceState(null, '', DHModules.itemUrl('kanban', name, activeGroup));
+    renderKanbanSidebar();
     document.getElementById('board-title-display').textContent = name;
-    await loadBoard(name);
+    updateBoardHeader();
+    await loadBoard(name, activeGroup);
   }
 
-  async function loadBoard(name) {
+  async function loadBoard(name, group) {
     try {
-      const res = await fetch(`/api/kanban/${encodeURIComponent(name)}`);
+      const res = await fetch(DHModules.apiUrl('kanban', name, '', group));
       if (!res.ok) throw new Error('Board not found');
+      boardVersion = res.headers.get('X-Doc-Version');
       boardData = await res.json();
       renderBoard();
     } catch(e) {
@@ -799,15 +787,51 @@ main {
     }
   }
 
-  async function saveBoard() {
+  // Sparar en gång i taget; ändringar under en pågående sparning skickas efteråt.
+  const saveBoard = DHModules.saveQueue(async () => {
     if (!activeBoardName || isReadOnly) return;
+    const name = activeBoardName, group = activeGroup;
     try {
-      await fetch(`/api/kanban/${encodeURIComponent(activeBoardName)}`, {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify(boardData)
-      });
-    } catch(e) { console.error('Error saving board:', e); }
+      const r = await DHModules.save('kanban', name, group, JSON.stringify(boardData), 'application/json', boardVersion);
+      if (name !== activeBoardName || group !== activeGroup) return;
+      if (r.ok) { boardVersion = r.version; return; }
+      const choice = await DHModules.askConflict('kanban', r.conflict.data === null);
+      if (choice === 'deleted') { activeBoardName = ''; await loadSidebarLists(); return; }
+      if (choice === 'overwrite') {
+        boardVersion = r.conflict.version;
+        const r2 = await DHModules.save('kanban', name, group, JSON.stringify(boardData), 'application/json', boardVersion);
+        if (r2.ok) boardVersion = r2.version; else await loadBoard(name, group);
+      } else {
+        boardData = r.conflict.data;
+        boardVersion = r.conflict.version;
+        renderBoard();
+      }
+    } catch(e) {
+      console.error('Error saving board:', e);
+      DHModules.toast('Kunde inte spara tavlan: ' + e.message);
+    }
+  });
+
+  // Hämta andras ändringar (t.ex. i en delad tavla) när inget pågår lokalt.
+  async function refreshBoardIfChanged() {
+    if (!activeBoardName || saveBoard.busy() || currentDragType || editingCardRef) return;
+    const name = activeBoardName, group = activeGroup;
+    try {
+      const res = await fetch(DHModules.apiUrl('kanban', name, '', group));
+      if (!res.ok) return;
+      const v = res.headers.get('X-Doc-Version');
+      if (v === boardVersion || name !== activeBoardName || group !== activeGroup) return;
+      if (saveBoard.busy() || currentDragType || editingCardRef) return;
+      boardData = await res.json();
+      boardVersion = v;
+      renderBoard();
+    } catch (_) {}
+  }
+
+  async function moveActiveBoard() {
+    if (!activeBoardName) return;
+    const r = await DHModules.move('kanban', activeBoardName, activeGroup, kanbanListing);
+    if (r) onBoardChanged({ action: 'move', name: activeBoardName, group: activeGroup, newGroup: r.group });
   }
 
   // Placeholders & Helper Functions for Drag & Drop
@@ -868,11 +892,27 @@ main {
   }
 
   // Render Kanban Board
+  // Id:n sätts i attribut nedan. Byt ut allt som inte är säkra tecken (t.ex. i en
+  // delad tavla som någon annan har ändrat via API:t), så att inget kan tolkas som skript.
+  function sanitizeBoardIds() {
+    const ok = /^[A-Za-z0-9_.:-]{1,100}$/;
+    let n = 0;
+    const fresh = (p) => `${p}_${Date.now()}_${n++}`;
+    if (!Array.isArray(boardData.columns)) boardData.columns = [];
+    boardData.columns = boardData.columns.filter(c => c && typeof c === 'object');
+    boardData.columns.forEach(col => {
+      if (!ok.test(String(col.id))) col.id = fresh('col');
+      if (!Array.isArray(col.cards)) col.cards = [];
+      col.cards = col.cards.filter(c => c && typeof c === 'object');
+      col.cards.forEach(card => { if (!ok.test(String(card.id))) card.id = fresh('card'); });
+    });
+  }
+
   function renderBoard() {
     const container = document.getElementById('board-columns-container');
     container.innerHTML = '';
 
-    if (!boardData.columns) boardData.columns = [];
+    sanitizeBoardIds();
 
     if (!isReadOnly) {
       setupColumnDropZone(container);
@@ -1434,14 +1474,17 @@ main {
     }
   }
 
-  function promptRenameBoard() {
+  async function promptRenameBoard() {
     if (!activeBoardName) return;
-    renameKanbanFromSidebar(new Event('click'), activeBoardName);
+    const newName = await DHModules.rename('kanban', activeBoardName, activeGroup);
+    if (newName) onBoardChanged({ action: 'rename', name: activeBoardName, group: activeGroup, newName });
   }
 
-  function deleteActiveBoard() {
+  async function deleteActiveBoard() {
     if (!activeBoardName) return;
-    deleteKanbanFromSidebar(new Event('click'), activeBoardName);
+    if (await DHModules.remove('kanban', activeBoardName, activeGroup, kanbanListing)) {
+      onBoardChanged({ action: 'delete', name: activeBoardName, group: activeGroup });
+    }
   }
 
   function escapeHtml(str) {
@@ -1451,6 +1494,7 @@ main {
 
   // Load sidebar data on startup
   restoreSidebarSections('sec-kanban');
-  loadSidebarLists();
+  loadSidebarLists(true);
+  DHModules.poll(refreshBoardIfChanged, 15000);
 </script>
 {% endblock %}

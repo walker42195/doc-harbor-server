@@ -291,10 +291,11 @@ def ensure_user_default_structure(username: str):
     user_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Ensure Todos directory and default list
+    # Exemplen skapas bara första gången, så att en användare som flyttat alla sina
+    # listor/tavlor till en grupp (eller tagit bort dem) inte får nya exempel.
     todo_dir = user_dir / "Todos"
-    todo_dir.mkdir(parents=True, exist_ok=True)
-    txt_files = list(todo_dir.glob("*.txt"))
-    if not txt_files:
+    if not todo_dir.exists():
+        todo_dir.mkdir(parents=True, exist_ok=True)
         default_todo = todo_dir / "todo.txt"
         default_todo.write_text(
             "[ ] Välkommen till doc-harbor Todo!\n"
@@ -305,9 +306,8 @@ def ensure_user_default_structure(username: str):
 
     # 2. Ensure Kanban directory and default board
     kanban_dir = user_dir / "Kanban"
-    kanban_dir.mkdir(parents=True, exist_ok=True)
-    json_files = list(kanban_dir.glob("*.json"))
-    if not json_files:
+    if not kanban_dir.exists():
+        kanban_dir.mkdir(parents=True, exist_ok=True)
         default_kanban = kanban_dir / "Projekt.json"
         default_data = {
             "title": "Projekt",

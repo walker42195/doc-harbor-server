@@ -729,6 +729,7 @@ main {
 </div>
 {% endif %}
 
+<script src="{{ url_for('static', filename='modules.js') }}?v={{ app_version }}"></script>
 <script>
 // Modal helpers
 function openModal(id) {
@@ -2075,40 +2076,13 @@ function preserveSizeViewParameter() {
 }
 
 async function initSidebarTodoAndKanban() {
-  const todoContainer = document.getElementById('sidebar-todo-tree');
-  const kanbanContainer = document.getElementById('sidebar-kanban-tree');
-
-  if (todoContainer) {
+  // Personliga och delade (grupp-)listor/tavlor, ritade i filträdets stil.
+  for (const [kind, id] of [['todo', 'sidebar-todo-tree'], ['kanban', 'sidebar-kanban-tree']]) {
+    const container = document.getElementById(id);
+    if (!container) continue;
     try {
-      const res = await fetch('/api/todo');
-      const data = await res.json();
-      todoContainer.innerHTML = '';
-      const ul = document.createElement('ul');
-      ul.className = 'tree-list';
-      (data.lists || []).forEach(name => {
-        const li = document.createElement('li');
-        li.className = 'tree-item';
-        li.innerHTML = `<div class="tree-header"><span class="tree-icon">📝</span><a class="tree-name" href="/todo?list=${encodeURIComponent(name)}">${name}</a></div>`;
-        ul.appendChild(li);
-      });
-      todoContainer.appendChild(ul);
-    } catch(e) { console.error(e); }
-  }
-
-  if (kanbanContainer) {
-    try {
-      const res = await fetch('/api/kanban');
-      const data = await res.json();
-      kanbanContainer.innerHTML = '';
-      const ul = document.createElement('ul');
-      ul.className = 'tree-list';
-      (data.boards || []).forEach(name => {
-        const li = document.createElement('li');
-        li.className = 'tree-item';
-        li.innerHTML = `<div class="tree-header"><span class="tree-icon">📋</span><a class="tree-name" href="/kanban?board=${encodeURIComponent(name)}">${name}</a></div>`;
-        ul.appendChild(li);
-      });
-      kanbanContainer.appendChild(ul);
+      const listing = await DHModules.fetchListing(kind);
+      DHModules.renderSidebar(container, kind, listing, { style: 'tree', readOnly: true });
     } catch(e) { console.error(e); }
   }
 }

@@ -294,6 +294,15 @@ main {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+/* Smala skärmar: sidomenyn överst, verktygsknapparna radbryts */
+@media (max-width: 760px) {
+  main { padding: 0.6rem !important; }
+  .app-container { flex-direction: column; gap: 0.75rem; }
+  .app-sidebar { width: 100%; min-width: 0; }
+  .todo-main { min-width: 0; }
+  .todo-header { flex-wrap: wrap; gap: 0.5rem; }
+  .todo-header-title-area { flex-wrap: wrap; min-width: 0; }
+}
 {% endblock %}
 
 {% block content %}
@@ -334,6 +343,7 @@ main {
           <input type="text" class="quick-add-input" id="new-list-name" placeholder="+ Ny Todo-lista..." required>
           <button class="btn btn-primary" type="submit" style="padding:0.2rem 0.5rem;font-size:0.8rem;">+</button>
         </form>
+        <select class="dhm-place" id="new-list-place" title="Var listan skapas" style="display:none;margin-top:0.3rem;"></select>
         {% endif %}
       </div>
     </div>
@@ -355,6 +365,7 @@ main {
           <input type="text" class="quick-add-input" id="sidebar-new-kanban" placeholder="+ Ny Kanban-tavla..." required>
           <button class="btn btn-primary" type="submit" style="padding:0.2rem 0.5rem;font-size:0.8rem;">+</button>
         </form>
+        <select class="dhm-place" id="sidebar-new-kanban-place" title="Var tavlan skapas" style="display:none;margin-top:0.3rem;"></select>
         {% endif %}
       </div>
     </div>
@@ -366,14 +377,18 @@ main {
     <div class="todo-header">
       <div class="todo-header-title-area">
         <h2 id="active-list-title">Välj en lista</h2>
+        <span id="list-group-badge" class="dhm-badge" style="display:none;"></span>
         {% if request.user_role != 'read-only' %}
         <button class="sidebar-btn-icon" id="rename-list-btn" onclick="renameActiveList()" title="Döp om lista" style="display:none;font-size:1rem;padding:2px 6px;">✏️</button>
         {% endif %}
       </div>
       {% if request.user_role != 'read-only' %}
-      <button class="btn" id="delete-list-btn" onclick="deleteActiveList()" style="color: #cf222e; border-color: rgba(207,34,46,0.15); display: none;">
-        Ta bort lista
-      </button>
+      <div style="display:flex;gap:0.5rem;align-items:center;">
+        <button class="btn" id="share-list-btn" onclick="moveActiveList()" style="display:none;">👥 Dela</button>
+        <button class="btn" id="delete-list-btn" onclick="deleteActiveList()" style="color: #cf222e; border-color: rgba(207,34,46,0.15); display: none;">
+          Ta bort lista
+        </button>
+      </div>
       {% endif %}
     </div>
 
@@ -397,11 +412,16 @@ main {
 
 </div>
 
+<script src="{{ url_for('static', filename='modules.js') }}?v={{ app_version }}"></script>
 <script>
   let activeList = '';
-  let todoLists = [];
+  let activeGroup = null;     // null = personlig lista, annars grupp-id
+  let listVersion = null;     // filens version vid senaste laddning/sparning (konfliktkontroll)
+  let todoListing = { personal: [], groups: [] };
   let todoItems = [];
+  let editingTask = false;
   let isReadOnly = {{ 'true' if request.user_role == 'read-only' else 'false' }};
+  const LAST_KEY = 'doc_harbor_last_todo_list';
 
   // Section Toggle Function (Fälla in/ut)
   function toggleSidebarSection(secId) {
@@ -479,28 +499,10 @@ main {
     }).join('\n');
   }
 
-  async function loadLists(selectName = null) {
+  async function loadLists(select = null) {
     try {
-      const response = await fetch('/api/todo');
-      const data = await response.json();
-      todoLists = data.lists || [];
-      
-      const container = document.getElementById('lists-container');
-      container.innerHTML = '';
-      
-      todoLists.forEach(name => {
-        const item = document.createElement('div');
-        item.className = `sidebar-list-item${name === activeList ? ' active' : ''}`;
-        item.innerHTML = `
-          <span onclick="selectList('${name}')" style="flex:1;">📝 ${name}</span>
-          ${!isReadOnly ? `
-          <div class="sidebar-item-actions">
-            <button class="sidebar-btn-icon" onclick="renameListByName(event, '${name}')" title="Döp om">✏️</button>
-            <button class="sidebar-btn-icon danger" onclick="deleteListByName(event, '${name}')" title="Radera">&times;</button>
-          </div>` : ''}
-        `;
-        container.appendChild(item);
-      });
+      todoListing = await DHModules.fetchListing('todo');
+      DHModules.fillPlaceSelect(document.getElementById('new-list-place'), todoListing, activeGroup);
 
       // Also load Kanban lists and Folder tree in sidebar
       loadSidebarKanban();
@@ -517,7 +519,10 @@ main {
             dirs.forEach(dir => {
               const item = document.createElement('div');
               item.className = 'sidebar-list-item';
-              item.innerHTML = `<span onclick="window.location.href='/browse/${encodeURIComponent(dir.rel)}'">📁 ${dir.name}</span>`;
+              const span = document.createElement('span');
+              span.textContent = '📁 ' + dir.name;
+              span.onclick = () => { window.location.href = '/browse/' + encodeURIComponent(dir.rel); };
+              item.appendChild(span);
               fContainer.appendChild(item);
             });
           }
@@ -525,26 +530,29 @@ main {
       } catch(e) { console.error(e); }
 
       const urlParams = new URLSearchParams(window.location.search);
-      const paramList = urlParams.get('list');
-      let savedList = null;
-      try { savedList = localStorage.getItem('doc_harbor_last_todo_list'); } catch (_) {}
+      const param = urlParams.get('list') ? { name: urlParams.get('list'), group: urlParams.get('group') || null } : null;
+      const saved = DHModules.loadLast(LAST_KEY);
+      const current = activeList ? { name: activeList, group: activeGroup } : null;
+      const candidates = [select, current, param, saved].filter(c => c && DHModules.contains(todoListing, c.name, c.group));
 
-      if (todoLists.length > 0) {
-        let toSelect = todoLists[0];
-        if (selectName && todoLists.includes(selectName)) {
-          toSelect = selectName;
-        } else if (paramList && todoLists.includes(paramList)) {
-          toSelect = paramList;
-        } else if (savedList && todoLists.includes(savedList)) {
-          toSelect = savedList;
-        }
-        selectList(toSelect);
+      let toSelect = candidates[0] || null;
+      if (!toSelect && todoListing.personal.length) toSelect = { name: todoListing.personal[0], group: null };
+      if (!toSelect) {
+        const g = todoListing.groups.find(x => x.items.length > 0);
+        if (g) toSelect = { name: g.items[0], group: g.id };
+      }
+
+      if (toSelect) {
+        selectList(toSelect.name, toSelect.group);
       } else {
         activeList = '';
+        activeGroup = null;
+        renderTodoSidebar();
+        updateListHeader();
         document.getElementById('no-list-selected').textContent = 'Inga listor hittades. Skapa en ny lista till vänster.';
         document.getElementById('no-list-selected').style.display = 'flex';
         document.getElementById('todo-content-area').style.display = 'none';
-        document.getElementById('delete-list-btn').style.display = 'none';
+        if (document.getElementById('delete-list-btn')) document.getElementById('delete-list-btn').style.display = 'none';
         if (document.getElementById('rename-list-btn')) document.getElementById('rename-list-btn').style.display = 'none';
         document.getElementById('active-list-title').textContent = 'Välj en lista';
       }
@@ -554,32 +562,54 @@ main {
     }
   }
 
+  function renderTodoSidebar() {
+    DHModules.renderSidebar(document.getElementById('lists-container'), 'todo', todoListing, {
+      active: { name: activeList, group: activeGroup },
+      readOnly: isReadOnly,
+      onSelect: (name, group) => selectList(name, group),
+      onChanged: onListChanged,
+    });
+  }
+
+  async function onListChanged(info) {
+    const isActive = info.name === activeList && (info.group || null) === activeGroup;
+    if (isActive && info.action === 'rename') activeList = info.newName;
+    if (isActive && info.action === 'move') activeGroup = info.newGroup || null;
+    if (isActive && info.action === 'delete') { activeList = ''; activeGroup = null; }
+    await loadLists();
+  }
+
+  function updateListHeader() {
+    const badge = document.getElementById('list-group-badge');
+    if (activeList && activeGroup) {
+      badge.textContent = '👥 ' + (DHModules.groupName(todoListing, activeGroup) || 'Grupp');
+      badge.style.display = '';
+    } else {
+      badge.style.display = 'none';
+    }
+    const shareBtn = document.getElementById('share-list-btn');
+    if (shareBtn) {
+      shareBtn.style.display = activeList && todoListing.groups.length ? '' : 'none';
+      shareBtn.textContent = activeGroup ? '👥 Flytta' : '👥 Dela';
+    }
+  }
+
   async function loadSidebarKanban() {
     try {
-      const res = await fetch('/api/kanban');
-      const data = await res.json();
-      const container = document.getElementById('sidebar-kanban-list');
-      container.innerHTML = '';
-      (data.boards || []).forEach(name => {
-        const item = document.createElement('div');
-        item.className = 'sidebar-list-item';
-        item.innerHTML = `
-          <span onclick="window.location.href='/kanban?board=${encodeURIComponent(name)}'">📋 ${name}</span>
-        `;
-        container.appendChild(item);
-      });
+      const listing = await DHModules.fetchListing('kanban');
+      DHModules.renderSidebar(document.getElementById('sidebar-kanban-list'), 'kanban', listing, { readOnly: true });
+      DHModules.fillPlaceSelect(document.getElementById('sidebar-new-kanban-place'), listing);
     } catch(e) { console.error(e); }
   }
 
-  async function selectList(name) {
+  async function selectList(name, group = null) {
     activeList = name;
-    try { localStorage.setItem('doc_harbor_last_todo_list', name); } catch (_) {}
-    history.replaceState(null, '', `/todo?list=${encodeURIComponent(name)}`);
-    
-    document.querySelectorAll('#lists-container .sidebar-list-item').forEach(el => {
-      if (el.textContent.includes(name)) el.classList.add('active');
-      else el.classList.remove('active');
-    });
+    activeGroup = group || null;
+    listVersion = null;
+    DHModules.storeLast(LAST_KEY, name, activeGroup);
+    history.replaceState(null, '', DHModules.itemUrl('todo', name, activeGroup));
+    renderTodoSidebar();
+    updateListHeader();
 
     document.getElementById('active-list-title').textContent = name;
     if (document.getElementById('delete-list-btn')) document.getElementById('delete-list-btn').style.display = 'block';
@@ -588,15 +618,17 @@ main {
     document.getElementById('no-list-selected').style.display = 'none';
     document.getElementById('todo-content-area').style.display = 'flex';
 
-    await loadTasks(name);
+    await loadTasks(name, activeGroup);
   }
 
-  async function loadTasks(name) {
+  async function loadTasks(name, group) {
     try {
-      const response = await fetch(`/api/todo/${encodeURIComponent(name)}`);
+      const response = await fetch(DHModules.apiUrl('todo', name, '', group));
       if (response.status === 404) {
         todoItems = [];
+        listVersion = null;
       } else {
+        listVersion = response.headers.get('X-Doc-Version');
         const text = await response.text();
         todoItems = parseTodoText(text);
       }
@@ -605,6 +637,22 @@ main {
       console.error(e);
       document.getElementById('tasks-container').innerHTML = '<li style="padding:1rem;color:#cf222e;text-align:center;">Kunde inte ladda uppgifter.</li>';
     }
+  }
+
+  // Hämta andras ändringar (t.ex. i en delad lista) när inget pågår lokalt.
+  async function refreshListIfChanged() {
+    if (!activeList || saveActiveList.busy() || editingTask) return;
+    const name = activeList, group = activeGroup;
+    try {
+      const res = await fetch(DHModules.apiUrl('todo', name, '', group));
+      if (!res.ok) return;
+      const v = res.headers.get('X-Doc-Version');
+      if (v === listVersion || name !== activeList || group !== activeGroup) return;
+      if (saveActiveList.busy() || editingTask) return;
+      todoItems = parseTodoText(await res.text());
+      listVersion = v;
+      renderTasks();
+    } catch (_) {}
   }
 
   function renderTasks() {
@@ -664,11 +712,13 @@ main {
     
     span.replaceWith(input);
     input.focus();
+    editingTask = true;
     
     let finished = false;
     async function finishEdit() {
       if (finished) return;
       finished = true;
+      editingTask = false;
       const newText = input.value.trim();
       if (newText && newText !== currentText) {
         todoItems[index].title = newText;
@@ -686,28 +736,36 @@ main {
         finishEdit();
       } else if (e.key === 'Escape') {
         finished = true;
+        editingTask = false;
         renderTasks();
       }
     };
   }
 
-  async function saveActiveList() {
-    const text = serializeTodoItems(todoItems);
+  // Sparar en gång i taget; ändringar under en pågående sparning skickas efteråt.
+  const saveActiveList = DHModules.saveQueue(async () => {
+    if (!activeList || isReadOnly) return;
+    const name = activeList, group = activeGroup;
     try {
-      const response = await fetch(`/api/todo/${encodeURIComponent(activeList)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body: text
-      });
-      const data = await response.json();
-      if (!data.success) {
-        alert('Kunde inte spara listan: ' + (data.error || 'Okänt fel'));
+      const r = await DHModules.save('todo', name, group, serializeTodoItems(todoItems), 'text/plain', listVersion);
+      if (name !== activeList || group !== activeGroup) return;
+      if (r.ok) { listVersion = r.version; return; }
+      const choice = await DHModules.askConflict('todo', r.conflict.content === null);
+      if (choice === 'deleted') { activeList = ''; activeGroup = null; await loadLists(); return; }
+      if (choice === 'overwrite') {
+        listVersion = r.conflict.version;
+        const r2 = await DHModules.save('todo', name, group, serializeTodoItems(todoItems), 'text/plain', listVersion);
+        if (r2.ok) listVersion = r2.version; else await loadTasks(name, group);
+      } else {
+        todoItems = parseTodoText(r.conflict.content);
+        listVersion = r.conflict.version;
+        renderTasks();
       }
     } catch (e) {
       console.error(e);
-      alert('Kunde inte spara listan på grund av nätverksfel.');
+      DHModules.toast('Kunde inte spara listan: ' + e.message);
     }
-  }
+  });
 
   async function addTask(e) {
     e.preventDefault();
@@ -740,23 +798,14 @@ main {
     const input = document.getElementById('new-list-name');
     const rawName = input.value.trim();
     if (!rawName) return;
-
+    const group = document.getElementById('new-list-place').value || null;
     try {
-      const response = await fetch('/api/todo/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: rawName })
-      });
-      const data = await response.json();
-      if (data.success) {
-        input.value = '';
-        await loadLists(data.name);
-      } else {
-        alert('Kunde inte skapa lista: ' + (data.error || 'Okänt fel'));
-      }
+      const data = await DHModules.create('todo', rawName, group);
+      input.value = '';
+      await loadLists({ name: data.name, group: data.group || null });
     } catch (e) {
       console.error(e);
-      alert('Kunde inte skapa lista.');
+      alert('Kunde inte skapa lista: ' + (e.message || 'Okänt fel'));
     }
   }
 
@@ -765,78 +814,30 @@ main {
     const input = document.getElementById('sidebar-new-kanban');
     const name = input.value.trim();
     if (!name) return;
+    const group = document.getElementById('sidebar-new-kanban-place').value || null;
     try {
-      const res = await fetch('/api/kanban/create', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ name })
-      });
-      const data = await res.json();
-      if (data.success) {
-        window.location.href = `/kanban?board=${encodeURIComponent(data.name)}`;
-      } else alert(data.error || 'Fel');
-    } catch(err) { alert('Nätverksfel'); }
+      const data = await DHModules.create('kanban', name, group);
+      window.location.href = DHModules.itemUrl('kanban', data.name, data.group);
+    } catch(err) { alert(err.message || 'Nätverksfel'); }
   }
 
-  async function renameListByName(e, oldName) {
-    if (e) e.stopPropagation();
-    const targetName = oldName || activeList;
-    if (!targetName) return;
+  async function renameActiveList() {
+    if (!activeList) return;
+    const newName = await DHModules.rename('todo', activeList, activeGroup);
+    if (newName) onListChanged({ action: 'rename', name: activeList, group: activeGroup, newName });
+  }
 
-    const newName = prompt(`Ange nytt namn på Todo-listan "${targetName}":`, targetName);
-    if (!newName || newName.trim() === targetName) return;
-
-    try {
-      const response = await fetch(`/api/todo/${encodeURIComponent(targetName)}/rename`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ new_name: newName.trim() })
-      });
-      const data = await response.json();
-      if (data.success) {
-        if (activeList === targetName) activeList = data.name;
-        await loadLists(data.name);
-      } else {
-        alert('Kunde inte döpa om lista: ' + (data.error || 'Okänt fel'));
-      }
-    } catch (e) {
-      console.error(e);
-      alert('Kunde inte döpa om lista.');
+  async function deleteActiveList() {
+    if (!activeList) return;
+    if (await DHModules.remove('todo', activeList, activeGroup, todoListing)) {
+      onListChanged({ action: 'delete', name: activeList, group: activeGroup });
     }
   }
 
-  function renameActiveList() {
-    renameListByName(null, activeList);
-  }
-
-  async function deleteListByName(e, name) {
-    if (e) e.stopPropagation();
-    const targetName = name || activeList;
-    if (!targetName) return;
-
-    if (!confirm(`Är du säker på att du vill radera listan "${targetName}" permanent?`)) return;
-    
-    try {
-      const response = await fetch(`/api/todo/${encodeURIComponent(targetName)}`, {
-        method: 'DELETE'
-      });
-      const data = await response.json();
-      if (data.success) {
-        if (activeList === targetName) {
-          activeList = '';
-        }
-        await loadLists();
-      } else {
-        alert('Kunde inte radera lista: ' + (data.error || 'Okänt fel'));
-      }
-    } catch (e) {
-      console.error(e);
-      alert('Kunde inte radera lista.');
-    }
-  }
-
-  function deleteActiveList() {
-    deleteListByName(null, activeList);
+  async function moveActiveList() {
+    if (!activeList) return;
+    const r = await DHModules.move('todo', activeList, activeGroup, todoListing);
+    if (r) onListChanged({ action: 'move', name: activeList, group: activeGroup, newGroup: r.group });
   }
 
   if (document.getElementById('new-task-text')) {
@@ -850,5 +851,6 @@ main {
 
   restoreSidebarSections('sec-todo');
   loadLists();
+  DHModules.poll(refreshListIfChanged, 15000);
 </script>
 {% endblock %}
