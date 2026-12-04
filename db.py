@@ -87,6 +87,8 @@ def init_db():
     _add_column(conn, "users", "auth_epoch", "INTEGER NOT NULL DEFAULT 0")
     # 1 = token utfärdat efter kodverifiering (krävs för konton med kodkrav)
     _add_column(conn, "tokens", "mfa", "INTEGER NOT NULL DEFAULT 0")
+    # 1 = mejla när kontot tilldelas en uppgift i ett tidsschema
+    _add_column(conn, "users", "notify_email", "INTEGER NOT NULL DEFAULT 1")
     conn.commit()
     conn.close()
 

@@ -65,6 +65,10 @@
                 <label style="font-size: 0.8rem; display: inline-flex; gap: 0.25rem; align-items: center; white-space: nowrap;" title="Kräv en kod via e-post vid inloggning">
                   <input type="checkbox" name="mfa_email" value="1" {% if u.mfa_email %}checked{% endif %}> Kräv kod
                 </label>
+                <label style="font-size: 0.8rem; display: inline-flex; gap: 0.25rem; align-items: center; white-space: nowrap;" title="Mejla när kontot tilldelas en uppgift i ett tidsschema">
+                  <input type="hidden" name="notify_present" value="1">
+                  <input type="checkbox" name="notify_email" value="1" {% if u.notify_email %}checked{% endif %}> Notiser
+                </label>
                 <button class="btn" type="submit" style="padding: 0.15rem 0.5rem; font-size: 0.75rem;">Spara</button>
               </form>
             </td>

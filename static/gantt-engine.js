@@ -138,6 +138,11 @@
       if (ex) return ex.name || 'Ledig';
       return holiday(day) || (workdays.has(weekday(day)) ? 'Ledig' : 'Helg');
     }
+    return Object.assign(calendarFrom(isWorkday), { offReason, holiday });
+  }
+
+  // Räknefunktionerna för en kalender, givet vilka dagar som är arbetsdagar.
+  function calendarFrom(isWorkday) {
     function nextWorkday(day) {
       for (let i = 0; i < MAX_STEPS && !isWorkday(day); i++) day++;
       return day;
@@ -161,7 +166,45 @@
       for (let d = a; d < b; d++) if (isWorkday(d)) n++;
       return n;
     }
-    return { isWorkday, offReason, nextWorkday, prevWorkday, addWorkdays, workdaysBetween, holiday };
+    return { isWorkday, nextWorkday, prevWorkday, addWorkdays, workdaysBetween };
+  }
+
+  // ── Resurser ─────────────────────────────────────────────────────────────
+  // Frånvaro per resurs (dag → namn) och en kalender per uppgift: en uppgift med
+  // resurser arbetas de projektdagar då minst en av dem är på plats (som i MS Project).
+  function resourceInfo(project, cal) {
+    const res = new Map();
+    for (const r of Array.isArray(project.resources) ? project.resources : []) {
+      if (!r || typeof r.id !== 'string') continue;
+      const absent = new Map();
+      for (const a of Array.isArray(r.absences) ? r.absences : []) {
+        const from = parseISO(a && a.from), to = parseISO(a && (a.to || a.from));
+        if (from === null || to === null || to < from || to - from > 3700) continue;
+        for (let d = from; d <= to; d++) absent.set(d, String(a.name || 'Ledig'));
+      }
+      const max = Number.isFinite(+r.maxUnits) && +r.maxUnits > 0 ? +r.maxUnits : 100;
+      res.set(r.id, { id: r.id, name: String(r.name || r.id), user: r.user || null, color: r.color || null, maxUnits: max, absent });
+    }
+    const calCache = new Map();
+    function taskResources(t) {
+      const out = [];
+      for (const a of Array.isArray(t && t.assignments) ? t.assignments : []) {
+        const r = res.get(a && a.resource);
+        if (r && !out.some(x => x.res === r)) out.push({ res: r, units: Number.isFinite(+a.units) ? Math.max(0, +a.units) : 100 });
+      }
+      return out;
+    }
+    function taskCalendar(t) {
+      const rs = taskResources(t).filter(x => x.res.absent.size);
+      if (!rs.length || rs.length < taskResources(t).length) return cal; // någon är alltid på plats
+      const key = rs.map(x => x.res.id).sort().join('|');
+      if (!calCache.has(key)) {
+        const tc = calendarFrom(d => cal.isWorkday(d) && rs.some(x => !x.res.absent.has(d)));
+        calCache.set(key, tc);
+      }
+      return calCache.get(key);
+    }
+    return { res, taskResources, taskCalendar };
   }
 
   // ── Struktur (disposition) ───────────────────────────────────────────────
@@ -335,6 +378,7 @@
     const cal = makeCalendar(project.calendar);
     const ol = outline(tasks);
     const g = buildGraph(tasks, ol);
+    const ri = resourceInfo(project, cal);
     const n = tasks.length;
     let projStart = parseISO(project.projectStart);
     if (projStart === null) projStart = todayDay();
@@ -392,6 +436,9 @@
       r.duration = d;
       r.isMilestone = d === 0;
       r.percent = clampPct(t.percent);
+      const tcal = d > 0 ? ri.taskCalendar(t) : cal;
+      // Senaste start som ger slut på eller efter X (X = arbetsdagen efter sista dagen)
+      const startForEnd = X => (d > 0 ? tcal.addWorkdays(tcal.prevWorkday(X - 1), -(d - 1)) : X);
       let S;
       const manual = t.mode === 'manual';
       const manualStart = parseISO(t.start);
@@ -405,8 +452,8 @@
           let bound;
           switch (inc.type) {
             case 'SS': bound = cal.addWorkdays(p.s, inc.lag); break;
-            case 'FF': bound = cal.addWorkdays(cal.addWorkdays(p.e, inc.lag), -d); break;
-            case 'SF': bound = cal.addWorkdays(cal.addWorkdays(p.s, inc.lag), -d); break;
+            case 'FF': bound = startForEnd(cal.addWorkdays(p.e, inc.lag)); break;
+            case 'SF': bound = startForEnd(cal.addWorkdays(p.s, inc.lag)); break;
             default: bound = cal.addWorkdays(p.e, inc.lag);
           }
           const endBased = inc.type === 'FS' || inc.type === 'FF';
@@ -421,22 +468,34 @@
         r.atEnd = d === 0 && fromEnd;
         if (cDate !== null) {
           if (c.type === 'SNET') {
-            if (cal.nextWorkday(cDate) > S) r.atEnd = false;
-            S = Math.max(S, cal.nextWorkday(cDate));
+            if (tcal.nextWorkday(cDate) > S) r.atEnd = false;
+            S = Math.max(S, tcal.nextWorkday(cDate));
           } else if (c.type === 'FNET') {
-            const minS = d > 0 ? cal.addWorkdays(cal.nextWorkday(cDate), -(d - 1)) : cal.nextWorkday(cDate);
+            const minS = d > 0 ? tcal.addWorkdays(tcal.nextWorkday(cDate), -(d - 1)) : cal.nextWorkday(cDate);
             if (minS > S) r.atEnd = false;
             S = Math.max(S, minS);
           } else if (c.type === 'MSO') {
-            S = cal.nextWorkday(cDate);
+            S = tcal.nextWorkday(cDate);
             r.atEnd = false;
             if (lower > S) r.warnings.push('Måste starta ' + toISO(S) + ', men beroendena kräver ' + toISO(lower));
           }
         }
+        S = tcal.nextWorkday(S);
       }
       r.s = S;
-      r.e = cal.addWorkdays(S, d);
-      r.f = d > 0 ? cal.addWorkdays(S, d - 1) : S;
+      r.f = d > 0 ? tcal.addWorkdays(S, d - 1) : S;
+      r.e = d > 0 ? cal.nextWorkday(r.f + 1) : S;
+      r.resources = ri.taskResources(t).map(x => ({ id: x.res.id, name: x.res.name, units: x.units }));
+      if (d > 0 && r.resources.length) {
+        // Förlängd av frånvaro, eller någon av flera resurser är ledig
+        const span = cal.workdaysBetween(S, r.f + 1);
+        if (span > d) r.warnings.push(`Förlängd med ${span - d} ${span - d === 1 ? 'dag' : 'dagar'} på grund av frånvaro`);
+        const away = ri.taskResources(t).filter(x => {
+          for (let day = S; day <= r.f; day++) if (cal.isWorkday(day) && x.res.absent.has(day)) return true;
+          return false;
+        });
+        if (away.length && away.length < r.resources.length) r.warnings.push('Ledig under uppgiften: ' + away.map(x => x.res.name).join(', '));
+      }
       if (manual) {
         // Visa en varning om en manuell uppgift ligger före det beroendena kräver
         let need = -Infinity;
@@ -462,10 +521,85 @@
       }
     }
 
+    criticalPath(tasks, ol, g, out, cal);
+
     let minDay = Infinity, maxDay = -Infinity;
     for (const r of out) { minDay = Math.min(minDay, r.x0); maxDay = Math.max(maxDay, r.x1); }
     if (minDay === Infinity) { minDay = projStart; maxDay = projStart + 30; }
-    return { tasks: out, errors, calendar: cal, projectStart: projStart, minDay, maxDay, byId: g.idx };
+    return { tasks: out, errors, calendar: cal, projectStart: projStart, minDay, maxDay, byId: g.idx, resources: ri.res, taskCalendar: ri.taskCalendar };
+  }
+
+  // Bakåtpass: senaste slut per lövuppgift, total marginal (arbetsdagar) och kritisk linje
+  // (marginal ≤ 0). Räknas i projektkalendern. Uppgifter i cykler får ingen marginal.
+  function criticalPath(tasks, ol, g, out, cal) {
+    const n = tasks.length;
+    const cyclic = new Set(g.cyclic);
+    const outs = Array.from({ length: n }, () => []);
+    for (let to = 0; to < n; to++) {
+      for (const inc of g.incoming[to]) {
+        const froms = ol.isSummary[inc.from] ? leafDescendants(inc.from, ol) : [inc.from];
+        for (const f of froms) outs[f].push({ to, type: inc.type, lag: inc.lag });
+      }
+    }
+    let end = -Infinity;
+    for (let i = 0; i < n; i++) if (!ol.isSummary[i] && out[i].e !== null) end = Math.max(end, out[i].e);
+    if (end === -Infinity) return;
+    const LE = new Array(n).fill(end);
+    const order = g.order.slice().reverse();
+    for (const i of order) {
+      if (ol.isSummary[i]) continue;
+      const di = out[i].duration;
+      for (const o of outs[i]) {
+        if (cyclic.has(o.to)) continue;
+        const dj = out[o.to].duration;
+        const LSj = cal.addWorkdays(LE[o.to], -dj);
+        let cand;
+        switch (o.type) {
+          case 'SS': cand = cal.addWorkdays(cal.addWorkdays(LSj, -o.lag), di); break;
+          case 'FF': cand = cal.addWorkdays(LE[o.to], -o.lag); break;
+          case 'SF': cand = cal.addWorkdays(cal.addWorkdays(LE[o.to], -o.lag), di); break;
+          default: cand = cal.addWorkdays(LSj, -o.lag);
+        }
+        if (cand < LE[i]) LE[i] = cand;
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      if (ol.isSummary[i] || cyclic.has(i)) continue;
+      const r = out[i];
+      r.float = LE[i] >= r.e ? cal.workdaysBetween(r.e, LE[i]) : -cal.workdaysBetween(LE[i], r.e);
+      r.critical = r.float <= 0;
+    }
+    // Sammanfattningar: minsta marginalen bland deluppgifterna
+    for (let i = n - 1; i >= 0; i--) {
+      if (!ol.isSummary[i]) continue;
+      let f = null;
+      for (const leaf of leafDescendants(i, ol)) if (out[leaf].float != null) f = f === null ? out[leaf].float : Math.min(f, out[leaf].float);
+      out[i].float = f;
+      out[i].critical = f !== null && f <= 0;
+    }
+  }
+
+  // Beläggning per resurs och dag (summa av insats i %), för resursvyn.
+  function resourceUsage(project, result) {
+    const usage = new Map(); // resurs-id → Map(dag → {units, tasks:[index]})
+    for (const id of result.resources.keys()) usage.set(id, new Map());
+    (project.tasks || []).forEach((t, i) => {
+      const r = result.tasks[i];
+      if (!r || r.isSummary || r.isMilestone || !r.resources || !r.resources.length) return;
+      for (let d = r.s; d <= r.f; d++) {
+        if (!result.calendar.isWorkday(d)) continue;
+        for (const a of r.resources) {
+          const res = result.resources.get(a.id);
+          if (!res || res.absent.has(d)) continue;
+          const m = usage.get(a.id);
+          const cur = m.get(d) || { units: 0, tasks: [] };
+          cur.units += a.units;
+          cur.tasks.push(i);
+          m.set(d, cur);
+        }
+      }
+    });
+    return usage;
   }
 
   function clampPct(p) {
@@ -482,6 +616,8 @@
       t.level = r.level;
       t.start = r.start;
       t.finish = r.finish;
+      if (r.critical !== undefined) t.critical = !!r.critical; else delete t.critical;
+      if (r.float !== undefined && r.float !== null) t.float = r.float; else delete t.float;
       if (r.isSummary) {
         t.summary = true;
         t.duration = r.duration;
@@ -549,7 +685,7 @@
   return {
     DEP_TYPES, CONSTRAINTS,
     parseISO, toISO, fromYMD, weekday, isoWeek, todayDay, easter, swedishHolidays,
-    makeCalendar, normalizeLevels, outline, schedule, applySchedule, wouldCreateCycle,
+    makeCalendar, normalizeLevels, outline, schedule, applySchedule, wouldCreateCycle, resourceUsage,
     formatPredecessors, parsePredecessors, parseDuration, formatDuration, newId,
   };
 });

@@ -98,6 +98,17 @@
     if (data.truncated) box.appendChild(el('p', 'gi-empty', 'Listan är avkortad (max 500 scheman).'));
     const nb = $('gi-new');
     if (nb) nb.onclick = () => createSchedule(data.groups);
+    try {
+      const j = await (await fetch('/api/me/settings')).json();
+      const p = el('p', 'gi-notify');
+      const cb = el('input'); cb.type = 'checkbox'; cb.checked = j.notify_email;
+      const l = el('label'); l.append(cb, document.createTextNode(' 📧 Mejla mig när jag tilldelas en uppgift i ett tidsschema'));
+      p.appendChild(l);
+      if (!j.has_email) p.appendChild(el('span', null, ' (ditt konto har ingen e-postadress)'));
+      cb.onchange = () => fetch('/api/me/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ notify_email: cb.checked }) })
+        .then(() => M.toast(cb.checked ? 'Du får mejl när du tilldelas uppgifter' : 'Notiserna är avstängda'));
+      box.appendChild(p);
+    } catch (_) { /* inställningen är inte kritisk */ }
   }
 
   if (!cfg.rel) { initIndex(); return; }
@@ -124,6 +135,10 @@
   let dragging = null, editing = null;
   let origin = 0, px = 14;
   let tab = 'gantt';
+  let showCritical = localStorage.getItem('gantt_critical') === '1';
+  let showBaseline = localStorage.getItem('gantt_baseline') !== '0';
+  let members = null; // konton som kan kopplas till resurser (förslag)
+  const RES_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316'];
   const lsKey = k => `gantt_${k}:${cfg.rel}`;
   let zoom = localStorage.getItem(lsKey('zoom')) || null;
   let collapsed = new Set();
@@ -507,10 +522,12 @@
     document.title = 'doc-harbor - ' + title;
     const errs = [...new Set(result.errors.map(e => e.msg))];
     $('g-errors').textContent = errs.length ? '⚠ ' + errs.join(' · ') : '';
+    fillDatalists();
     renderTable();
     renderChart();
     updateToolbar();
     if (tab === 'calendar') renderCalendar();
+    if (tab === 'resources') renderResources();
   }
 
   // Bara markeringen har ändrats: rita inte om tabellen (då fungerar dubbelklick).
@@ -532,6 +549,11 @@
     });
     tb.querySelectorAll('[data-zoom]').forEach(b => b.classList.toggle('active', b.dataset.zoom === zoom));
     tb.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    tb.querySelectorAll('[data-act=critical]').forEach(b => b.classList.toggle('active', showCritical));
+    tb.querySelectorAll('[data-act=baseline]').forEach(b => {
+      b.classList.toggle('active', !!project.baselineSavedAt && showBaseline);
+      b.title = project.baselineSavedAt ? `Baslinje sparad ${project.baselineSavedAt.slice(0, 16).replace('T', ' ')}` : 'Spara en baslinje att jämföra med';
+    });
   }
 
   // ── Tabellen ─────────────────────────────────────────────────────────────
@@ -545,11 +567,51 @@
     { key: 'finish', cls: 'col-finish r', head: 'Slut', edit: r => !r.isSummary },
     { key: 'pred', cls: 'col-pred', head: 'Föregångare', edit: () => true },
     { key: 'pct', cls: 'col-pct r', head: '% klart', edit: r => !r.isSummary },
+    { key: 'res', cls: 'col-res', head: 'Resurser', edit: r => !r.isSummary },
+    { key: 'var', cls: 'col-var r', head: 'Avvikelse', show: () => !!project.baselineSavedAt },
   ];
+  const cols = () => COLS.filter(c => !c.show || c.show());
+
+  // Avvikelse mot baslinjen i arbetsdagar (positivt = senare än planerat)
+  function variance(t, r) {
+    const b = t.baseline && G.parseISO(t.baseline.finish);
+    if (b === null || b === undefined || !b) return null;
+    const cal = result.calendar;
+    const f = G.parseISO(r.finish); // visat slutdatum (en milstolpe kan visas dagen före r.f)
+    if (f === b) return 0;
+    return f > b ? cal.workdaysBetween(b + 1, f + 1) : -cal.workdaysBetween(f + 1, b + 1);
+  }
+
+  const resName = id => { const r = project.resources.find(x => x.id === id); return r ? (r.name || r.id) : ''; };
+  function formatAssignments(t) {
+    return (t.assignments || []).map(a => {
+      const n = resName(a.resource);
+      if (!n) return null;
+      const u = a.units === undefined ? 100 : a.units;
+      return u === 100 ? n : `${n}[${u}%]`;
+    }).filter(Boolean).join('; ');
+  }
+  // "Anna; Bo[50%]" → tilldelningar; okända namn blir nya resurser (som i MS Project)
+  function parseAssignments(text, p) {
+    const out = [];
+    for (const part of String(text || '').split(/[;,]/).map(x => x.trim()).filter(Boolean)) {
+      const m = /^(.+?)\s*(?:\[\s*(\d{1,4})\s*%?\s*\])?$/.exec(part);
+      if (!m) continue;
+      const name = m[1].trim().slice(0, 200);
+      let r = p.resources.find(x => (x.name || '').toLowerCase() === name.toLowerCase());
+      if (!r) {
+        if (p.resources.length >= 200) continue;
+        r = { id: 'r' + Math.random().toString(36).slice(2, 9), name, maxUnits: 100, color: RES_COLORS[p.resources.length % RES_COLORS.length], absences: [] };
+        p.resources.push(r);
+      }
+      if (!out.some(a => a.resource === r.id)) out.push({ resource: r.id, units: m[2] ? Math.min(1000, +m[2]) : 100 });
+    }
+    return out;
+  }
 
   function renderTable() {
     const hr = el('div', 'g-hrow');
-    for (const c of COLS) hr.appendChild(el('div', 'g-c ' + c.cls, c.head));
+    for (const c of cols()) hr.appendChild(el('div', 'g-c ' + c.cls, c.head));
     thead.replaceChildren(hr);
     const indexById = new Map(project.tasks.map((t, i) => [t.id, i]));
     const frag = document.createDocumentFragment();
@@ -557,7 +619,7 @@
       const t = project.tasks[i], r = result.tasks[i];
       const row = el('div', 'g-row' + (selected.has(t.id) ? ' sel' : '') + (r.isSummary ? ' summary' : ''));
       row.dataset.i = i;
-      for (const c of COLS) {
+      for (const c of cols()) {
         const cell = el('div', 'g-c ' + c.cls);
         cell.dataset.col = c.key;
         if (CAN_EDIT && c.edit && c.edit(r)) cell.classList.add('edit-ok');
@@ -592,6 +654,16 @@
           case 'finish': cell.textContent = r.finish; break;
           case 'pred': cell.textContent = G.formatPredecessors(t, indexById); cell.title = cell.textContent; break;
           case 'pct': cell.textContent = r.percent + ' %'; break;
+          case 'res': cell.textContent = r.isSummary ? '' : formatAssignments(t); cell.title = cell.textContent; break;
+          case 'var': {
+            const v = variance(t, r);
+            if (v !== null) {
+              cell.textContent = (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' d';
+              if (v > 0) cell.style.color = '#cf222e';
+              else if (v < 0) cell.style.color = '#1a7f37';
+            }
+            break;
+          }
         }
         row.appendChild(cell);
       }
@@ -617,7 +689,7 @@
   function startEdit(i, key) {
     if (!CAN_EDIT || i < 0) return;
     const r = result.tasks[i], t = project.tasks[i];
-    const col = COLS.find(c => c.key === key);
+    const col = cols().find(c => c.key === key);
     if (!col || !col.edit || !col.edit(r)) return;
     const row = tbody.querySelector(`.g-row[data-i="${i}"]`);
     const cell = row && row.querySelector(`[data-col="${key}"]`);
@@ -631,6 +703,7 @@
       case 'finish': input.type = 'date'; input.value = r.finish; break;
       case 'pred': input.type = 'text'; input.value = G.formatPredecessors(t, indexById); input.placeholder = 't.ex. 3; 5SS+2'; break;
       case 'pct': input.type = 'number'; input.min = 0; input.max = 100; input.step = 5; input.value = String(r.percent); break;
+      case 'res': input.type = 'text'; input.value = formatAssignments(t); input.placeholder = 't.ex. Anna; Bo[50%]'; input.setAttribute('list', 'g-res-names'); break;
     }
     cell.replaceChildren(input);
     cell.style.paddingLeft = key === 'name' ? cell.style.paddingLeft : '';
@@ -647,7 +720,7 @@
       if (move) {
         const ni = idxOf(t.id);
         if (move === 'next-col') {
-          const editable = COLS.filter(c => c.edit && c.edit(result.tasks[ni])).map(c => c.key);
+          const editable = cols().filter(c => c.edit && c.edit(result.tasks[ni])).map(c => c.key);
           const k = editable[editable.indexOf(key) + 1];
           if (k) startEdit(ni, k);
         } else if (move === 'next-row') {
@@ -707,7 +780,13 @@
         const n = Math.round(+value);
         if (!Number.isFinite(n)) { renderAll(); return; }
         change(p => { p.tasks[i].percent = Math.max(0, Math.min(100, n)); });
+        return;
       }
+      case 'res':
+        change(p => {
+          const a = parseAssignments(value, p);
+          if (a.length) p.tasks[i].assignments = a; else delete p.tasks[i].assignments;
+        });
     }
   }
 
@@ -797,7 +876,8 @@
       for (const pr of t.predecessors) {
         const pi = result.byId.get(pr.id);
         if (pi === undefined || !rowOf.has(pi)) continue;
-        const hl = selected.has(t.id) || selected.has(pr.id);
+        const hl = selected.has(t.id) || selected.has(pr.id)
+          || (showCritical && result.tasks[i].critical && result.tasks[pi].critical);
         depLayer.appendChild(sv('path', {
           class: 'g-dep' + (hl ? ' hl' : ''), d: depPath(result.tasks[pi], rowOf.get(pi), result.tasks[i], rowOf.get(i), pr.type),
           'marker-end': `url(#${hl ? 'g-arrow-hl' : 'g-arrow'})`,
@@ -805,6 +885,34 @@
       }
     });
     svg.appendChild(depLayer);
+
+    // Frånvaro för resurserna på den markerade uppgiften
+    if (selected.size === 1) {
+      const si = idxOf([...selected][0]);
+      const rs = si >= 0 ? (result.tasks[si].resources || []) : [];
+      for (const a of rs) {
+        const res = result.resources.get(a.id);
+        if (!res) continue;
+        for (const d of res.absent.keys()) {
+          if (d < origin || d > end || !cal.isWorkday(d)) continue;
+          const rect = sv('rect', { x: X(d), y: 0, width: px, height, fill: 'rgba(245,158,11,0.18)' });
+          rect.appendChild(sv('title', null, `${res.name}: ${res.absent.get(d)}`));
+          svg.appendChild(rect);
+        }
+      }
+    }
+
+    // Baslinje (grå stapel under den aktuella)
+    if (showBaseline && project.baselineSavedAt) {
+      visible.forEach((i, vi) => {
+        const b = project.tasks[i].baseline;
+        const bs = b && G.parseISO(b.start), bf = b && G.parseISO(b.finish);
+        if (bs === null || bf === null || bs === undefined || bf === undefined) return;
+        const y = vi * ROW;
+        const w = Math.max(X(bf + 1) - X(bs), 3);
+        svg.appendChild(sv('rect', { class: 'g-base', x: X(bs), y: y + 22, width: (b.duration === 0 ? 6 : w), height: 4, rx: 1 }));
+      });
+    }
 
     // Staplar
     visible.forEach((i, vi) => {
@@ -816,19 +924,22 @@
       if (r.isSummary) {
         const w = Math.max(x1 - x0, 2);
         g.appendChild(sv('path', {
-          class: 'g-sum',
+          class: 'g-sum' + (showCritical && r.critical ? ' crit' : ''),
           d: `M${x0},${y + 8} h${w} v8 l-5,5 l-5,-5 H${x0 + 10} l-5,5 l-5,-5 z`.replace(/H(\S+) l-5,5 l-5,-5 z/, (m, a) => (w < 12 ? 'z' : m)),
         }));
         labelX = x1 + 6;
       } else if (r.isMilestone) {
         const cx = x0, cy = y + ROW / 2;
-        g.appendChild(sv('path', { class: 'g-ms', d: `M${cx},${cy - 7} L${cx + 7},${cy} L${cx},${cy + 7} L${cx - 7},${cy} z`, 'data-drag': 'move' }));
+        g.appendChild(sv('path', { class: 'g-ms' + (showCritical && r.critical ? ' crit' : ''), d: `M${cx},${cy - 7} L${cx + 7},${cy} L${cx},${cy + 7} L${cx - 7},${cy} z`, 'data-drag': 'move' }));
         labelX = cx + 11;
         if (CAN_EDIT) g.appendChild(sv('circle', { class: 'g-link', cx: cx + 13, cy, r: 4, 'data-drag': 'link' }));
         if (CAN_EDIT) labelX += 10;
       } else {
         const w = Math.max(x1 - x0, 3);
-        g.appendChild(sv('rect', { class: 'g-bar' + (t.mode === 'manual' ? ' manual' : ''), x: x0, y: y + 7, width: w, height: 14, rx: 3, 'data-drag': 'move' }));
+        const color = !showCritical && r.resources && r.resources.length === 1 ? (result.resources.get(r.resources[0].id) || {}).color : null;
+        const bar = sv('rect', { class: 'g-bar' + (t.mode === 'manual' ? ' manual' : '') + (showCritical && r.critical ? ' crit' : ''), x: x0, y: y + 7, width: w, height: 14, rx: 3, 'data-drag': 'move' });
+        if (color && /^#[0-9a-fA-F]{6}$/.test(color) && t.mode !== 'manual') bar.style.fill = color;
+        g.appendChild(bar);
         if (r.percent > 0) g.appendChild(sv('rect', { class: 'g-bar-prog', x: x0, y: y + 11, width: w * r.percent / 100, height: 6, rx: 2 }));
         if (CAN_EDIT) {
           g.appendChild(sv('rect', { class: 'g-handle', x: x0 + w - 4, y: y + 5, width: 8, height: 18, 'data-drag': 'resize' }));
@@ -838,7 +949,12 @@
       }
       if (r.warnings.length) g.appendChild(sv('circle', { class: 'g-warn', cx: x0 - 6, cy: y + ROW / 2, r: 3 }));
       const label = r.isMilestone ? `${t.name || ''}  ${r.start}` : (t.name || '');
-      g.appendChild(sv('text', { x: labelX, y: y + ROW / 2 + 4, 'pointer-events': 'none' }, label));
+      const txt = sv('text', { x: labelX, y: y + ROW / 2 + 4, 'pointer-events': 'none' }, label);
+      if (!r.isSummary && r.resources && r.resources.length) {
+        const ts = sv('tspan', { class: 'g-reslabel' }, '  ' + r.resources.map(a => a.units === 100 ? a.name : `${a.name}[${a.units}%]`).join(', '));
+        txt.appendChild(ts);
+      }
+      g.appendChild(txt);
       svg.appendChild(g);
     });
 
@@ -941,6 +1057,12 @@
     if (r.isMilestone) lines.push(`Milstolpe ${r.start}`);
     else lines.push(`${r.start} – ${r.finish} (${G.formatDuration(r.duration)})`, `${r.percent} % klart`);
     if (t.mode === 'manual') lines.push('Manuellt schemalagd');
+    if (r.resources && r.resources.length) lines.push('Resurser: ' + r.resources.map(a => a.units === 100 ? a.name : `${a.name} ${a.units} %`).join(', '));
+    if (r.float !== undefined && r.float !== null) lines.push(r.critical ? 'Kritisk (ingen marginal)' : `Marginal: ${G.formatDuration(r.float)}`);
+    if (t.baseline && t.baseline.finish) {
+      const v = variance(t, r);
+      lines.push(`Baslinje: ${t.baseline.start} – ${t.baseline.finish}${v ? ` (${v > 0 ? '+' : ''}${v} d)` : ''}`);
+    }
     lines.push(...r.warnings.map(w => '⚠ ' + w));
     return lines.join('\n');
   }
@@ -1145,6 +1267,12 @@
       case 'redo': redo(); break;
       case 'info': if (selected.size) openInfo(idxOf([...selected][0])); break;
       case 'today': scrollToDay(G.todayDay(), true); break;
+      case 'critical':
+        showCritical = !showCritical;
+        try { localStorage.setItem('gantt_critical', showCritical ? '1' : '0'); } catch (_) { /* ignorera */ }
+        renderAll();
+        break;
+      case 'baseline': baselineDialog(); break;
     }
   });
 
@@ -1157,7 +1285,38 @@
     tab = t;
     $('g-main').style.display = t === 'gantt' ? '' : 'none';
     $('g-cal').style.display = t === 'calendar' ? '' : 'none';
+    $('g-res').style.display = t === 'resources' ? '' : 'none';
     renderAll();
+  }
+
+  async function baselineDialog() {
+    const has = !!project.baselineSavedAt;
+    const buttons = [{ label: 'Avbryt', value: null }];
+    if (has) buttons.push({ label: showBaseline ? 'Dölj' : 'Visa', value: 'toggle' });
+    if (has && CAN_EDIT) buttons.push({ label: 'Ta bort', value: 'clear', danger: true });
+    if (CAN_EDIT) buttons.push({ label: has ? 'Spara ny' : 'Spara baslinje', value: 'save', primary: true });
+    if (!has && !CAN_EDIT) { M.toast('Schemat har ingen baslinje'); return; }
+    const msg = has
+      ? `Baslinjen sparades ${project.baselineSavedAt.slice(0, 16).replace('T', ' ')}. Den visas som en grå stapel under varje uppgift, och kolumnen Avvikelse visar hur många arbetsdagar senare (+) eller tidigare (−) uppgiften slutar.`
+      : 'En baslinje är en ögonblicksbild av planen. Sedan ser du hur verkligheten avviker från den: en grå stapel under varje uppgift och kolumnen Avvikelse.';
+    const r = await M.dialog('Baslinje', msg, null, buttons);
+    if (r.value === 'toggle') {
+      showBaseline = !showBaseline;
+      try { localStorage.setItem('gantt_baseline', showBaseline ? '1' : '0'); } catch (_) { /* ignorera */ }
+      renderAll();
+    } else if (r.value === 'clear') {
+      change(p => { p.tasks.forEach(t => delete t.baseline); p.baselineSavedAt = null; });
+    } else if (r.value === 'save') {
+      showBaseline = true;
+      try { localStorage.setItem('gantt_baseline', '1'); } catch (_) { /* ignorera */ }
+      change(p => {
+        p.tasks.forEach((t, i) => {
+          const x = result.tasks[i];
+          t.baseline = { start: x.start, finish: x.finish, duration: x.duration };
+        });
+        p.baselineSavedAt = new Date().toISOString().slice(0, 19);
+      });
+    }
   }
 
   // Dragbar avdelare mellan tabell och diagram
@@ -1255,6 +1414,49 @@
         box.appendChild(ab);
       }
       f.appendChild(box);
+      // Resurser
+      ctx.assign = [];
+      if (!r.isSummary) {
+        f.appendChild(el('span', 'full', 'Resurser'));
+        const rbox = el('div', 'g-preds full');
+        const resOpts = project.resources.map(x => [x.id, x.name || x.id]);
+        const addAssignRow = a => {
+          const row = el('div', 'g-pred');
+          row.style.gridTemplateColumns = '1fr 5rem 1.8rem';
+          const s = selEl(resOpts, a.resource);
+          const u = inp('number', a.units === undefined ? 100 : a.units);
+          u.min = 0; u.max = 1000; u.title = 'Insats i %';
+          const rm = el('button', 'btn', '✕');
+          rm.type = 'button'; rm.disabled = ro;
+          const entry = { s, u };
+          rm.onclick = () => { row.remove(); ctx.assign.splice(ctx.assign.indexOf(entry), 1); };
+          row.append(s, u, rm);
+          rbox.appendChild(row);
+          ctx.assign.push(entry);
+        };
+        (t.assignments || []).filter(a => resOpts.some(o => o[0] === a.resource)).forEach(addAssignRow);
+        if (!ro) {
+          if (resOpts.length) {
+            const ab = el('button', 'btn', '＋ Tilldela resurs');
+            ab.type = 'button';
+            ab.style.justifySelf = 'start';
+            ab.onclick = () => { addAssignRow({ resource: resOpts[0][0], units: 100 }); rbox.appendChild(ab); };
+            rbox.appendChild(ab);
+          } else {
+            rbox.appendChild(el('span', 'hint', 'Lägg till resurser under fliken 👥 Resurser, eller skriv namn i kolumnen Resurser.'));
+          }
+        }
+        f.appendChild(rbox);
+      }
+      if (r.float !== undefined && r.float !== null) {
+        f.appendChild(el('span', null, 'Marginal'));
+        f.appendChild(el('span', null, r.critical ? `${G.formatDuration(r.float)} – på kritiska linjen` : G.formatDuration(r.float)));
+      }
+      if (t.baseline && t.baseline.start) {
+        const v = variance(t, r);
+        f.appendChild(el('span', null, 'Baslinje'));
+        f.appendChild(el('span', null, `${t.baseline.start} – ${t.baseline.finish}${v !== null ? ` (avvikelse ${v > 0 ? '+' : ''}${v} d)` : ''}`));
+      }
       ctx.notes = add('Anteckningar', el('textarea'), true);
       ctx.notes.value = t.notes || '';
       ctx.notes.disabled = ro;
@@ -1303,8 +1505,202 @@
           x.constraint = { type: c.ctype.value, date: c.cdate.value };
         }
         x.percent = Math.max(0, Math.min(100, Math.round(+c.pct.value || 0)));
+        const assign = [];
+        for (const a of c.assign) {
+          if (assign.some(y => y.resource === a.s.value)) continue;
+          assign.push({ resource: a.s.value, units: Math.max(0, Math.min(1000, Math.round(+a.u.value || 0))) });
+        }
+        if (assign.length) x.assignments = assign; else delete x.assignments;
       }
     });
+  }
+
+  // ── Resurser ─────────────────────────────────────────────────────────────
+  async function loadMembers() {
+    if (members) return members;
+    members = [cfg.user];
+    if (cfg.rel.startsWith('Groups/')) {
+      try {
+        const r = await fetch('/api/groups/' + encodeURIComponent(cfg.rel.split('/')[1]) + '/members');
+        if (r.ok) members = (await r.json()).map(m => m.username);
+      } catch (_) { /* bara förslag */ }
+    }
+    return members;
+  }
+
+  function fillDatalists() {
+    let dl = $('g-res-names');
+    if (!dl) { dl = el('datalist'); dl.id = 'g-res-names'; document.body.appendChild(dl); }
+    dl.replaceChildren(...project.resources.map(r => new Option(r.name || r.id)));
+    let du = $('g-users');
+    if (!du) { du = el('datalist'); du.id = 'g-users'; document.body.appendChild(du); }
+    du.replaceChildren(...(members || []).map(u => new Option(u)));
+  }
+
+  async function editAbsences(id) {
+    const r0 = project.resources.find(x => x.id === id);
+    if (!r0) return;
+    const list = (r0.absences || []).map(a => ({ ...a }));
+    const ro = !CAN_EDIT;
+    const res = await M.dialog(`Frånvaro: ${r0.name || r0.id}`, 'Semester och annan ledighet. Uppgifter där alla tilldelade är lediga förlängs; är bara någon ledig visas en varning.', d => {
+      d.classList.add('g-wide');
+      const tb = el('table', 'g-abs');
+      const draw = () => {
+        tb.replaceChildren();
+        list.forEach((a, k) => {
+          const tr = el('tr');
+          tr.append(el('td', null, a.from), el('td', null, a.to || a.from), el('td', null, a.name || ''));
+          const td = el('td');
+          if (!ro) {
+            const rm = el('button', 'btn', '🗑'); rm.type = 'button';
+            rm.onclick = () => { list.splice(k, 1); draw(); };
+            td.appendChild(rm);
+          }
+          tr.appendChild(td);
+          tb.appendChild(tr);
+        });
+        if (!list.length) { const tr = el('tr'); const td = el('td', null, 'Ingen frånvaro'); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); }
+      };
+      draw();
+      d.appendChild(tb);
+      if (!ro) {
+        const row = el('div', 'g-absadd');
+        const from = el('input'); from.type = 'date';
+        const to = el('input'); to.type = 'date';
+        const name = el('input'); name.type = 'text'; name.placeholder = 'Semester'; name.maxLength = 200;
+        const addB = el('button', 'btn', 'Lägg till'); addB.type = 'button';
+        addB.onclick = () => {
+          if (G.parseISO(from.value) === null) { M.toast('Ange ett från-datum'); return; }
+          const toV = G.parseISO(to.value) === null ? from.value : to.value;
+          if (toV < from.value) { M.toast('Till-datumet ligger före från-datumet'); return; }
+          list.push({ from: from.value, to: toV, name: name.value.trim() || 'Semester' });
+          list.sort((a, b) => a.from < b.from ? -1 : 1);
+          from.value = to.value = name.value = '';
+          draw();
+        };
+        row.append(from, to, name, addB);
+        d.appendChild(row);
+      }
+    }, ro ? [{ label: 'Stäng', value: null, primary: true }] : [{ label: 'Avbryt', value: null }, { label: 'Spara', value: 'ok', primary: true }]);
+    if (res.value !== 'ok') return;
+    change(p => { const x = p.resources.find(y => y.id === id); if (x) x.absences = list; });
+  }
+
+  function renderResources() {
+    const box = $('g-res');
+    const ro = !CAN_EDIT;
+    box.replaceChildren();
+    loadMembers().then(fillDatalists);
+    fillDatalists();
+
+    // Egen notisinställning
+    const nbox = el('div', 'g-notify');
+    const ncb = el('input'); ncb.type = 'checkbox'; ncb.disabled = true;
+    const nl = el('label'); nl.append(ncb, document.createTextNode(' 📧 Mejla mig när jag tilldelas en uppgift'));
+    const nh = el('span', 'hint');
+    nbox.append(nl, nh);
+    box.appendChild(nbox);
+    fetch('/api/me/settings').then(r => r.json()).then(j => {
+      ncb.checked = j.notify_email; ncb.disabled = false;
+      if (!j.has_email) nh.textContent = ' (ditt konto har ingen e-postadress – be admin lägga till en)';
+      ncb.onchange = () => fetch('/api/me/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ notify_email: ncb.checked }) })
+        .then(() => M.toast(ncb.checked ? 'Du får mejl när du tilldelas uppgifter' : 'Notiserna är avstängda'));
+    }).catch(() => {});
+
+    box.appendChild(el('h3', null, 'Resurser'));
+    box.appendChild(el('p', 'hint', 'Personer eller annat som utför uppgifterna. Koppla en resurs till ett konto så får personen ett mejl när hen tilldelas en uppgift (om hen kan öppna schemat).'));
+    const tb = el('table');
+    const hr = el('tr');
+    ['Namn', 'Konto', 'Max %', 'Färg', 'Frånvaro', 'Uppgifter', ''].forEach(x => hr.appendChild(el('th', null, x)));
+    tb.appendChild(hr);
+    const counts = new Map();
+    project.tasks.forEach(t => (t.assignments || []).forEach(a => counts.set(a.resource, (counts.get(a.resource) || 0) + 1)));
+    project.resources.forEach(r => {
+      const tr = el('tr');
+      const inp = (type, value, w) => { const x = el('input'); x.type = type; x.value = value == null ? '' : value; x.disabled = ro; if (w) x.style.width = w; return x; };
+      const name = inp('text', r.name, '11rem'); name.maxLength = 200;
+      name.onchange = () => change(p => { const x = p.resources.find(y => y.id === r.id); if (x) x.name = name.value.trim() || x.name; });
+      const user = inp('text', r.user || '', '11rem'); user.setAttribute('list', 'g-users'); user.placeholder = '(inget konto)'; user.maxLength = 200;
+      user.onchange = () => change(p => { const x = p.resources.find(y => y.id === r.id); if (!x) return; const v = user.value.trim(); if (v) x.user = v; else delete x.user; });
+      const max = inp('number', r.maxUnits === undefined ? 100 : r.maxUnits, '5rem'); max.min = 1; max.max = 10000;
+      max.onchange = () => change(p => { const x = p.resources.find(y => y.id === r.id); if (x) x.maxUnits = Math.max(1, Math.min(10000, Math.round(+max.value || 100))); });
+      const color = inp('color', /^#[0-9a-fA-F]{6}$/.test(r.color || '') ? r.color : '#4f8ff7');
+      color.onchange = () => change(p => { const x = p.resources.find(y => y.id === r.id); if (x) x.color = color.value; });
+      const abs = el('button', 'btn', `${(r.absences || []).length} perioder…`); abs.type = 'button';
+      abs.onclick = () => editAbsences(r.id);
+      const del = el('button', 'btn', '🗑'); del.type = 'button'; del.disabled = ro;
+      del.onclick = () => change(p => {
+        p.resources = p.resources.filter(y => y.id !== r.id);
+        p.tasks.forEach(t => { if (t.assignments) { t.assignments = t.assignments.filter(a => a.resource !== r.id); if (!t.assignments.length) delete t.assignments; } });
+      });
+      [name, user, max, color, abs, el('span', null, String(counts.get(r.id) || 0)), del].forEach(x => { const td = el('td'); td.appendChild(x); tr.appendChild(td); });
+      tb.appendChild(tr);
+    });
+    if (!ro) {
+      const tr = el('tr');
+      const name = el('input'); name.type = 'text'; name.placeholder = 'Namn'; name.maxLength = 200; name.style.width = '11rem';
+      const user = el('input'); user.type = 'text'; user.placeholder = '(inget konto)'; user.setAttribute('list', 'g-users'); user.style.width = '11rem';
+      const addB = el('button', 'btn btn-primary', 'Lägg till'); addB.type = 'button';
+      addB.onclick = () => {
+        const n = name.value.trim();
+        if (!n) { M.toast('Ange ett namn'); return; }
+        if (project.resources.some(x => (x.name || '').toLowerCase() === n.toLowerCase())) { M.toast('Det finns redan en resurs med det namnet'); return; }
+        change(p => {
+          const r = { id: 'r' + Math.random().toString(36).slice(2, 9), name: n, maxUnits: 100, color: RES_COLORS[p.resources.length % RES_COLORS.length], absences: [] };
+          if (user.value.trim()) r.user = user.value.trim();
+          p.resources.push(r);
+        });
+      };
+      const tds = [name, user];
+      tds.forEach(x => { const td = el('td'); td.appendChild(x); tr.appendChild(td); });
+      const td = el('td'); td.colSpan = 5; td.appendChild(addB); tr.appendChild(td);
+      tb.appendChild(tr);
+    }
+    box.appendChild(tb);
+
+    // Beläggning per vecka
+    box.appendChild(el('h3', null, 'Beläggning per vecka'));
+    if (!project.resources.length) { box.appendChild(el('p', 'hint', 'Inga resurser ännu.')); return; }
+    box.appendChild(el('p', 'hint', 'Högsta beläggningen en dag i veckan, i procent av resursens max. Rött = överbelagd, 🏖 = frånvaro. Resursutjämning görs inte automatiskt.'));
+    const usage = G.resourceUsage(project, result);
+    let w0 = result.minDay - (G.weekday(result.minDay) - 1);
+    const weeks = [];
+    for (let w = w0; w <= result.maxDay && weeks.length < 104; w += 7) weeks.push(w);
+    const wrap = el('div', 'g-usage-wrap');
+    const ut = el('table', 'g-usage');
+    const h = el('tr');
+    h.appendChild(el('th', null, ''));
+    weeks.forEach(w => { const th = el('th', null, `v${G.isoWeek(w)}`); th.title = G.toISO(w); h.appendChild(th); });
+    ut.appendChild(h);
+    for (const r of project.resources) {
+      const info = result.resources.get(r.id);
+      const m = usage.get(r.id) || new Map();
+      const tr = el('tr');
+      tr.appendChild(el('th', null, r.name || r.id));
+      weeks.forEach(w => {
+        let peak = 0, away = 0;
+        const tasks = new Set();
+        for (let d = w; d < w + 7; d++) {
+          const u = m.get(d);
+          if (u) { peak = Math.max(peak, u.units); u.tasks.forEach(i => tasks.add(i)); }
+          if (info && info.absent.has(d) && result.calendar.isWorkday(d)) away++;
+        }
+        const td = el('td');
+        const max = info ? info.maxUnits : 100;
+        if (peak) {
+          td.textContent = Math.round(peak / max * 100) + '%';
+          td.className = peak > max ? 'over' : 'ok';
+        }
+        if (away) td.textContent = (td.textContent ? td.textContent + ' ' : '') + '🏖';
+        const tips = [...tasks].map(i => `${i + 1} ${project.tasks[i].name || ''}`);
+        if (away) tips.push(`Ledig ${away} ${away === 1 ? 'dag' : 'dagar'}`);
+        if (tips.length) td.title = tips.join('\n');
+        tr.appendChild(td);
+      });
+      ut.appendChild(tr);
+    }
+    wrap.appendChild(ut);
+    box.appendChild(wrap);
   }
 
   // ── Projekt och kalender ─────────────────────────────────────────────────

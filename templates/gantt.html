@@ -61,7 +61,7 @@ footer { display: none; }
 .g-ico { font-size: 0.72rem; margin-left: 0.2rem; }
 .col-id { width: 38px; } .col-info { width: 34px; justify-content: center; } .col-wbs { width: 52px; }
 .col-name { width: 230px; } .col-dur { width: 78px; } .col-start, .col-finish { width: 96px; }
-.col-pred { width: 96px; } .col-pct { width: 54px; }
+.col-pred { width: 96px; } .col-pct { width: 54px; } .col-res { width: 130px; } .col-var { width: 74px; }
 
 .g-chart svg { display: block; }
 .g-chart text { font-size: 11px; fill: var(--text); }
@@ -85,6 +85,25 @@ html.dark .g-ms { fill: #e6edf3; }
 .g-link { fill: var(--surface); stroke: var(--accent); stroke-width: 1.5; cursor: crosshair; opacity: 0; }
 .g-taskgrp:hover .g-link, .g-taskgrp.linking .g-link { opacity: 1; }
 .g-warn { fill: #d29922; }
+.g-bar.crit, .g-ms.crit { fill: #e5534b !important; }
+.g-bar.crit + .g-bar-prog { fill: #a40e26; }
+.g-sum.crit { fill: #cf222e; }
+.g-base { fill: #9aa4af; pointer-events: none; }
+.g-reslabel { fill: var(--text-muted); font-size: 10.5px; }
+.hint { font-size: 0.8rem; color: var(--text-muted); }
+.g-notify { margin-bottom: 0.6rem; font-size: 0.88rem; }
+.g-resbox table input[type=text], .g-resbox table input[type=number] { padding: 0.25rem 0.35rem; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.85rem; }
+.g-resbox input[type=color] { width: 2.4rem; height: 1.8rem; border: 1px solid var(--border); border-radius: 5px; background: none; padding: 0; }
+.g-usage-wrap { overflow-x: auto; max-width: 100%; }
+.g-usage td, .g-usage th { font-size: 0.75rem; padding: 0.2rem 0.35rem !important; text-align: center !important; white-space: nowrap; }
+.g-usage th:first-child { text-align: left !important; }
+.g-usage td.ok { background: rgba(26,127,55,0.13); }
+.g-usage td.over { background: rgba(207,34,46,0.22); color: #cf222e; font-weight: 600; }
+.g-abs { border-collapse: collapse; width: 100%; font-size: 0.85rem; margin-bottom: 0.6rem; }
+.g-abs td { border-bottom: 1px solid var(--border); padding: 0.3rem 0.4rem; }
+.g-absadd { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.g-absadd input { padding: 0.3rem 0.4rem; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); font: inherit; font-size: 0.85rem; }
+.gi-notify { font-size: 0.85rem; margin: 0.4rem 0 0.8rem; color: var(--text-muted); }
 .g-ghost { fill: none; stroke: var(--accent); stroke-dasharray: 4 3; stroke-width: 1.5; pointer-events: none; }
 .g-tip { position: fixed; z-index: 3000; pointer-events: none; background: #1f2937; color: #fff; font-size: 0.78rem; padding: 0.35rem 0.55rem; border-radius: 6px; white-space: pre-line; max-width: 320px; box-shadow: 0 4px 14px rgba(0,0,0,0.25); }
 
@@ -111,7 +130,7 @@ html.dark .g-ms { fill: #e6edf3; }
 @media (max-width: 760px) {
   main { padding: 0.5rem !important; }
   .g-left { width: 48vw; }
-  .col-wbs, .col-start, .col-finish, .col-pred, .col-info { display: none !important; }
+  .col-wbs, .col-start, .col-finish, .col-pred, .col-info, .col-res, .col-var { display: none !important; }
   .col-name { width: 150px; }
   .g-links { margin-left: 0; }
   .g-tabs { margin-left: 0; }
@@ -163,8 +182,12 @@ html.dark .g-ms { fill: #e6edf3; }
   <button class="btn" data-zoom="month">Månad</button>
   <button class="btn" data-zoom="quarter">Kvartal</button>
   <button class="btn" data-act="today" title="Rulla till idag">Idag</button>
+  <span class="g-sep"></span>
+  <button class="btn" data-act="critical" title="Visa kritiska linjen (uppgifter utan marginal) i rött">🔴 Kritisk linje</button>
+  <button class="btn" data-act="baseline" title="Baslinje">📏 Baslinje</button>
   <div class="g-tabs">
     <button class="btn active" data-tab="gantt">📊 Gantt</button>
+    <button class="btn" data-tab="resources">👥 Resurser</button>
     <button class="btn" data-tab="calendar">🗓 Kalender</button>
   </div>
 </div>
@@ -181,6 +204,7 @@ html.dark .g-ms { fill: #e6edf3; }
   </div>
 </div>
 <div class="g-cal" id="g-cal" style="display:none"></div>
+<div class="g-cal g-resbox" id="g-res" style="display:none"></div>
 {% else %}
 <div class="gi-wrap">
   <div class="gi-head">

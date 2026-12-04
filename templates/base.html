@@ -99,7 +99,8 @@
     .breadcrumb .sep { color: var(--crumb-sep); }
     .breadcrumb .current { color: var(--header-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    /* Smala skärmar: låt sidhuvudets länkar radbrytas i stället för att hamna utanför skärmen */
+    header > div:last-of-type > * { white-space: nowrap; }
+        /* Smala skärmar: låt sidhuvudets länkar radbrytas i stället för att hamna utanför skärmen */
     @media (max-width: 760px) {
       header { height: auto; min-height: 3rem; flex-wrap: wrap; padding: 0.45rem 0.85rem; row-gap: 0.35rem; }
       header > div:last-of-type { flex-wrap: wrap; row-gap: 0.3rem; }

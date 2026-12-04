@@ -20,7 +20,7 @@ def users_view():
 
     conn = get_db()
     users = [dict(r) for r in conn.execute(
-        "SELECT username, role, email, mfa_email, pw_weak FROM users ORDER BY username ASC"
+        "SELECT username, role, email, mfa_email, pw_weak, notify_email FROM users ORDER BY username ASC"
     ).fetchall()]
     conn.close()
 
@@ -195,6 +195,9 @@ def update_user_security():
         "UPDATE users SET email = ?, mfa_email = ? WHERE username = ?",
         (email or None, 1 if mfa else 0, username),
     )
+    if request.form.get("notify_present"):
+        notify_on = request.form.get("notify_email", "0") in ("1", "on", "true")
+        conn.execute("UPDATE users SET notify_email = ? WHERE username = ?", (1 if notify_on else 0, username))
     conn.commit()
     conn.close()
 

@@ -7,14 +7,19 @@ webben (``static/gantt-engine.js``) och sparas i filen så att appen och
 agenter kan läsa schemat utan egen motor.
 """
 import json
+import logging
 import os
 import re
+from urllib.parse import quote
 from datetime import date, timedelta
 from pathlib import Path
 
 from flask import Blueprint, abort, jsonify, render_template, request
 
+import gantt_engine
+import notify
 from auth import requires_auth
+from db import get_db
 from config import ROOT
 from helpers import get_accessible_paths, make_breadcrumbs, safe_path
 from routes.module_store import (
@@ -191,7 +196,8 @@ def validate(data) -> None:
         _date(t.get("start"), f"{what}: start")
         _date(t.get("finish"), f"{what}: slut")
         _str(t.get("notes"), f"{what}: anteckningar", 20000)
-        for flag in ("milestone", "summary"):
+        _num(t.get("float"), f"{what}: marginal", -1000000, 1000000)
+        for flag in ("milestone", "summary", "critical"):
             if t.get(flag) is not None and not isinstance(t[flag], bool):
                 raise Invalid(f"{what}: {flag} måste vara true/false")
         if t.get("mode") not in (None, "auto", "manual"):
@@ -236,64 +242,14 @@ def validate(data) -> None:
 
 
 # ── Mall för nya scheman ─────────────────────────────────────────────────────
-# En liten port av motorns kalender (helger + svenska helgdagar), så att mallen
-# får riktiga datum direkt även om schemat aldrig öppnas i webben.
-
-def _easter(y: int) -> date:
-    a, b, c = y % 19, y // 100, y % 100
-    d, e, f = b // 4, b % 4, (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = c // 4, c % 4
-    l_ = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * l_) // 451
-    month = (h + l_ - 7 * m + 114) // 31
-    day = (h + l_ - 7 * m + 114) % 31 + 1
-    return date(y, month, day)
-
-
-def swedish_holidays(y: int) -> set[date]:
-    e = _easter(y)
-
-    def first(m, d, wd):  # wd: 0 = måndag
-        x = date(y, m, d)
-        while x.weekday() != wd:
-            x += timedelta(days=1)
-        return x
-
-    return {
-        date(y, 1, 1), date(y, 1, 6), e - timedelta(days=2), e - timedelta(days=1), e, e + timedelta(days=1),
-        date(y, 5, 1), e + timedelta(days=39), e + timedelta(days=49), date(y, 6, 6),
-        first(6, 19, 4), first(6, 20, 5), first(10, 31, 5),
-        date(y, 12, 24), date(y, 12, 25), date(y, 12, 26), date(y, 12, 31),
-    }
-
-
-def _workday(d: date) -> bool:
-    return d.weekday() < 5 and d not in swedish_holidays(d.year)
-
-
-def _next_workday(d: date) -> date:
-    while not _workday(d):
-        d += timedelta(days=1)
-    return d
-
-
-def _add_workdays(d: date, n: int) -> date:
-    d = _next_workday(d)
-    while n > 0:
-        d += timedelta(days=1)
-        if _workday(d):
-            n -= 1
-    return d
-
 
 def template(title: str, start: date | None = None) -> dict:
-    """Ett nytt schema med några exempeluppgifter, beroenden och en milstolpe."""
+    """Ett nytt schema med några exempeluppgifter, beroenden och en milstolpe.
+    Datumen räknas fram av serverns motor, så de stämmer även om schemat aldrig
+    öppnas i webben."""
     if start is None:
         start = date.today()
         start += timedelta(days=(7 - start.weekday()) % 7)  # närmaste måndag
-    start = _next_workday(start)
     rows = [  # (id, namn, nivå, varaktighet, föregångare)
         ("t1", "Förstudie", 1, None, None),
         ("t2", "Behovsanalys", 2, 3, None),
@@ -303,49 +259,20 @@ def template(title: str, start: date | None = None) -> dict:
         ("t6", "Test", 2, 5, "t5"),
         ("t7", "Leverans", 1, 0, "t6"),
     ]
-    tasks, ends = [], {}
+    tasks = []
     for tid, name, level, dur, pred in rows:
-        t = {"id": tid, "name": name, "level": level, "percent": 0}
+        t = {"id": tid, "name": name, "level": level, "percent": 0,
+             "predecessors": [{"id": pred, "type": "FS", "lag": 0}] if pred else []}
         if dur is not None:
-            s = ends[pred] if pred else start
-            e = _add_workdays(s, dur)
-            ends[tid] = e
-            finish = _add_workdays(s, dur - 1) if dur > 0 else s
-            t.update(duration=dur, milestone=dur == 0, start=s.isoformat(), finish=finish.isoformat(),
-                     predecessors=[{"id": pred, "type": "FS", "lag": 0}] if pred else [])
-            if dur == 0:
-                # milstolpen visas på föregångarens slutdag, som i webbens motor
-                prev = s - timedelta(days=1)
-                while not _workday(prev):
-                    prev -= timedelta(days=1)
-                t["start"] = t["finish"] = prev.isoformat()
+            t["duration"] = dur
         tasks.append(t)
-    # sammanfattningar
-    for i, t in enumerate(tasks):
-        if "duration" in t:
-            continue
-        kids = []
-        for u in tasks[i + 1:]:
-            if u["level"] <= t["level"]:
-                break
-            kids.append(u)
-        t.update(summary=True, milestone=False, start=min(k["start"] for k in kids),
-                 finish=max(k["finish"] for k in kids), predecessors=[],
-                 duration=sum(1 for _ in _iter_workdays(min(k["start"] for k in kids), max(k["finish"] for k in kids))))
-    return {
+    data = {
         "format": FORMAT, "version": 1, "title": title, "projectStart": start.isoformat(),
         "calendar": {"workdays": [1, 2, 3, 4, 5], "holidays": "SE", "exceptions": []},
         "resources": [], "tasks": tasks, "baselineSavedAt": None,
         "view": {"zoom": "week"},
     }
-
-
-def _iter_workdays(a: str, b: str):
-    d, end = date.fromisoformat(a), date.fromisoformat(b)
-    while d <= end:
-        if _workday(d):
-            yield d
-        d += timedelta(days=1)
+    return gantt_engine.apply_schedule(data, gantt_engine.schedule(data))
 
 
 # ── Listning ─────────────────────────────────────────────────────────────────
@@ -447,6 +374,16 @@ def api_save(rel):
     if (request.content_length or 0) > MAX_BYTES:
         return jsonify({"error": "Schemat är för stort (max 5 MB)"}), 413
     data = request.get_json(silent=True)
+    if request.args.get("schedule") == "1" and isinstance(data, dict) and isinstance(data.get("tasks"), list):
+        # Appen saknar egen motor: servern räknar fram datumen innan filen sparas.
+        try:
+            tasks = data["tasks"]
+            if all(isinstance(t, dict) for t in tasks):
+                gantt_engine.normalize_levels(tasks)
+                gantt_engine.cleanup_links(data)
+                gantt_engine.apply_schedule(data, gantt_engine.schedule(data))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass  # valideringen nedan ger ett begripligt fel
     try:
         validate(data)
     except Invalid as e:
@@ -462,8 +399,15 @@ def api_save(rel):
             return jsonify({"error": "X-If-Version krävs", "version": current}), 428
         if base != current:
             return jsonify({"error": "conflict", "version": current, "data": _read(path)}), 409
+        old = _read(path)
         version = write_item(path, content, keep_history=True)
+    try:
+        _notify_assignments(old if isinstance(old, dict) else None, data, path)
+    except Exception:  # en notis får aldrig stoppa sparningen
+        logging.getLogger(__name__).exception("Tilldelningsnotis misslyckades")
     resp = jsonify({"success": True, "version": version})
+    if request.args.get("schedule") == "1":
+        resp = jsonify({"success": True, "version": version, "data": data})
     resp.headers[VERSION_HEADER] = version
     return resp
 
@@ -498,3 +442,75 @@ def api_create():
             return jsonify({"error": "Det finns redan ett schema med det namnet där"}), 400
         version = write_item(path, json.dumps(template(name), ensure_ascii=False, indent=1), keep_history=False)
     return jsonify({"success": True, "rel": _rel(path), "name": name, "version": version})
+
+
+# ── Notiser vid tilldelning ──────────────────────────────────────────────────
+
+def _assignments(data) -> dict:
+    """{(uppgifts-id, användarnamn): uppgift} för resurser som är kopplade till ett konto."""
+    if not isinstance(data, dict):
+        return {}
+    users = {r.get("id"): r.get("user") for r in data.get("resources") or [] if isinstance(r, dict) and r.get("user")}
+    out = {}
+    for t in data.get("tasks") or []:
+        if not isinstance(t, dict):
+            continue
+        for a in t.get("assignments") or []:
+            u = users.get(a.get("resource")) if isinstance(a, dict) else None
+            if u:
+                out[(t.get("id"), u)] = t
+    return out
+
+
+def _base_url() -> str:
+    base = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+    if base:
+        return base
+    proto = request.headers.get("X-Forwarded-Proto", request.scheme).split(",")[0].strip() or "https"
+    host = request.headers.get("X-Forwarded-Host", request.host).split(",")[0].strip()
+    return f"{proto}://{host}"
+
+
+def _notify_assignments(old, new, path: Path) -> None:
+    before = set(_assignments(old)) if old else set()
+    added = [(tid, u, t) for (tid, u), t in _assignments(new).items() if (tid, u) not in before and u != request.username]
+    if not added:
+        return
+    rel = _rel(path)
+    link = f"{_base_url()}/gantt/{quote(rel)}"
+    title = new.get("title") or _display_name(path.name)
+    conn = get_db()
+    try:
+        for tid, username, t in added:
+            row = conn.execute("SELECT email, role, notify_email FROM users WHERE username = ?", (username,)).fetchone()
+            if not row or not row["email"] or not row["notify_email"]:
+                continue
+            # Bara den som själv kan öppna schemat får ett mejl om det.
+            accessible = get_accessible_paths(username, row["role"])
+            if not any(path == a or str(path).startswith(str(a) + "/") for a in accessible):
+                continue
+            notify.enqueue(username, row["email"], {
+                "actor": request.username, "task": t.get("name") or "(namnlös)", "task_id": tid,
+                "schedule": title, "start": t.get("start") or "", "finish": t.get("finish") or t.get("start") or "",
+                "link": link,
+            })
+    finally:
+        conn.close()
+
+
+@bp.route("/api/me/settings", methods=["GET", "POST"])
+@requires_auth
+def api_my_settings():
+    """Egna inställningar: ``notify_email`` (mejl när man tilldelas en uppgift)."""
+    conn = get_db()
+    try:
+        if request.method == "POST":
+            body = request.get_json(silent=True) or {}
+            if "notify_email" in body:
+                conn.execute("UPDATE users SET notify_email = ? WHERE username = ?",
+                             (1 if body["notify_email"] else 0, request.username))
+                conn.commit()
+        row = conn.execute("SELECT email, notify_email FROM users WHERE username = ?", (request.username,)).fetchone()
+    finally:
+        conn.close()
+    return jsonify({"notify_email": bool(row["notify_email"]) if row else False, "has_email": bool(row and row["email"])})

@@ -81,6 +81,7 @@ Admin-kontot skapas utan e-post. Tills du har lagt till en e-postadress, slagit 
 | `DB_PATH` | `/projects/.doc-harbor.db` | Var databasen ligger i containern. |
 | `TMP_DIR` | `/projects/.doc-harbor-backup-tmp` | Tempmapp för backup. Ska ligga på samma mount som filerna och databasen. |
 | `FROM_EMAIL` | `noreply@localhost` | Avsändaradress för e-post. |
+| `PUBLIC_URL` | tom | Serverns publika adress (t.ex. `https://docs.example.com`) för länken i mejlen när någon tilldelas en uppgift i ett tidsschema. Tom = räknas fram från anropet. |
 | `UPDATE_CHECK` | `true` | Anonym uppdateringskoll, se nedan. |
 
 ## Integritet: uppdateringskollen
@@ -105,6 +106,10 @@ curl -u admin:lösenord https://docs.example.com/api/browse/
 curl -u admin:lösenord -X POST -H "Content-Type: text/plain" --data-binary @rapport.md \
      https://docs.example.com/api/file/Rapporter/rapport.md
 ```
+
+Tidsscheman är filer (`*.gantt.json`) med läsbar JSON. `GET /api/gantt` listar dem, `GET /api/gantt/<sökväg>` läser ett schema (versionen kommer i headern `X-Doc-Version`) och `PUT /api/gantt/<sökväg>` sparar med headern `X-If-Version` (409 om någon annan har sparat under tiden). Med `?schedule=1` räknar servern fram datum, kritisk linje och marginal innan schemat sparas.
+
+**Notiser:** när en resurs som är kopplad till ett konto tilldelas en uppgift får kontot ett mejl (samlat om flera tilldelningar kommer inom två minuter). Det kräver att kontot har en e-postadress och att e-post fungerar (`SMTP_HOST`). Var och en kan stänga av notiserna under 📅 Tidsscheman, och admin under Användare.
 
 Fler exempel finns i [instruktionerna](https://doc-harbor.sandgren.one/instruktioner).
 
