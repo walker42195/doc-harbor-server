@@ -56,6 +56,15 @@ def api_get_file(rel):
         return jsonify({"error": str(e)}), 500
 
 
+@bp.route("/api/download/<path:rel>", methods=["GET"])
+@requires_auth
+def api_download_file(rel):
+    path = safe_path(rel)
+    if not path.is_file():
+        return jsonify({"error": "File not found"}), 404
+    return send_file(path, as_attachment=True, download_name=path.name)
+
+
 @bp.route("/api/file/<path:rel>", methods=["POST"])
 @requires_auth
 def api_save_file(rel):

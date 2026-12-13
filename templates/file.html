@@ -148,6 +148,7 @@ html.dark .markdown-body pre {
 <div class="file-header">
   <span class="file-title"><strong>{{ rel.split('/')|last }}</strong></span>
   <div class="file-actions">
+    <a class="btn" href="{{ url_for('file.download_view', rel=rel) }}">⬇ Ladda ner</a>
     {% if is_editable and request.user_role != 'read-only' %}
     <a class="btn btn-primary" href="{{ url_for('file.edit_view', rel=rel) }}">✏️ Redigera</a>
     {% endif %}

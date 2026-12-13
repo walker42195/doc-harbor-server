@@ -144,6 +144,15 @@ def image_view(rel):
     return send_file(path)
 
 
+@bp.route("/download/<path:rel>")
+@requires_auth
+def download_view(rel):
+    path = safe_path(rel)
+    if not path.is_file():
+        abort(404)
+    return send_file(path, as_attachment=True, download_name=path.name)
+
+
 @bp.route("/raw/<path:rel>")
 @requires_auth
 def raw_html_view(rel):

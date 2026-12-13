@@ -60,6 +60,19 @@ main {
 .dir-table tr:hover td { background: var(--hover-bg); }
 .dir-table a { text-decoration: none; color: var(--accent); }
 .dir-table a:hover { text-decoration: underline; }
+.download-btn {
+  display: inline-block;
+  text-decoration: none !important;
+  color: var(--text-muted) !important;
+  font-size: 0.9rem;
+  padding: 0.2rem 0.4rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.download-btn:hover {
+  background: var(--active-bg);
+  color: var(--accent) !important;
+}
 .icon { margin-right: 0.4rem; font-style: normal; }
 .col-size, .col-date {
   color: var(--text-muted);
@@ -649,7 +662,10 @@ main {
               {% if e.size is not none %}{{ fmt_size(e.size) }}{% else %}—{% endif %}
             </td>
             <td class="col-date local-time" data-ts="{{ e.mtime }}">{{ fmt_time(e.mtime) }}</td>
-            <td style="text-align:right;padding:0.3rem 0.75rem;">
+            <td style="text-align:right;padding:0.3rem 0.75rem;white-space:nowrap;">
+              {% if not e.is_dir %}
+              <a href="{{ url_for('file.download_view', rel=e.rel) }}" class="download-btn" title="Ladda ner">⬇</a>
+              {% endif %}
               {% if request.user_role != 'read-only' %}
               <form method="POST" action="{{ url_for('file.delete_view', rel=e.rel) }}" style="display:inline"
                     onsubmit='return confirm({{ ("Radera " ~ e.name ~ "?")|tojson }})'>
@@ -683,6 +699,7 @@ main {
   <ul>
     <!-- Item specific actions -->
     <li id="ctx-open" class="item-action">📂 Öppna</li>
+    <li id="ctx-download" class="item-action">⬇ Ladda ner</li>
     {% if request.user_role != 'read-only' %}
     <li id="ctx-copy" class="item-action">📋 Kopiera</li>
     <li id="ctx-cut" class="item-action">✂️ Klipp ut</li>
@@ -870,8 +887,8 @@ function clearSelection() {
 // Handle row selection clicking
 fileRows.forEach((row, index) => {
   row.addEventListener('click', function(e) {
-    // If clicked on an action button/form or context menu, do nothing
-    if (e.target.closest('button') || e.target.closest('form') || e.target.closest('.context-menu')) {
+    // If clicked on an action button/form, download link, or context menu, do nothing
+    if (e.target.closest('button') || e.target.closest('form') || e.target.closest('.download-btn') || e.target.closest('.context-menu')) {
       return;
     }
 
@@ -1207,6 +1224,9 @@ if (!isReadOnly) {
 }
 
 // ── Custom Right-Click Context Menu ──────────────────────────────────────────
+function encodeRelPath(rel) {
+  return rel.split('/').map(encodeURIComponent).join('/');
+}
 const contextMenu = document.getElementById('context-menu');
 let rightClickedRel = '';
 let rightClickedName = '';
@@ -1262,6 +1282,10 @@ document.addEventListener('contextmenu', function(e) {
     // Show item actions, hide background actions
     document.querySelectorAll('.item-action').forEach(el => el.style.display = 'flex');
     document.querySelectorAll('.bg-action').forEach(el => el.style.display = 'none');
+    const ctxDownloadEl = document.getElementById('ctx-download');
+    if (ctxDownloadEl) {
+      ctxDownloadEl.style.display = (!rightClickedIsDir && selectedRels.size === 1) ? 'flex' : 'none';
+    }
     
     const ctxPaste = document.getElementById('ctx-paste');
     if (ctxPaste) {
@@ -1309,6 +1333,17 @@ if (ctxOpen) {
     if (selectedRels.size === 1) {
       const rel = Array.from(selectedRels)[0];
       window.location.href = `/browse/${rel}`;
+    }
+  });
+}
+
+const ctxDownload = document.getElementById('ctx-download');
+if (ctxDownload) {
+  ctxDownload.addEventListener('click', function() {
+    contextMenu.style.display = 'none';
+    if (selectedRels.size === 1 && !rightClickedIsDir) {
+      const rel = Array.from(selectedRels)[0];
+      window.location.href = `/download/${encodeRelPath(rel)}`;
     }
   });
 }
@@ -1904,7 +1939,8 @@ async function runSizeAnalysis() {
           <td class="col-size" style="color: var(--text-muted); font-size: 0.85rem;">
             ${countLabel}
           </td>
-          <td style="text-align:right; padding: 0.3rem 0.75rem;">
+          <td style="text-align:right; padding: 0.3rem 0.75rem; white-space: nowrap;">
+            ${!e.is_dir ? `<a href="/download/${encodeRelPath(e.rel)}" class="download-btn" title="Ladda ner">⬇</a>` : ''}
             ${!isReadOnly ? `
               <form method="POST" action="/delete/${e.rel}" style="display:inline" onsubmit="return confirm('Vill du verkligen radera ${e.name}?')">
                 <button type="submit" title="Radera"
