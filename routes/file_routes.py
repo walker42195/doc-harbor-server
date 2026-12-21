@@ -7,11 +7,11 @@ from flask import (
 )
 from auth import requires_auth
 from helpers import (
-    safe_path, make_breadcrumbs, parent_url,
+    safe_path, make_breadcrumbs, parent_url, fmt_size,
     _save_version, _list_versions, _versions_dir,
     render_file, ensure_user_default_structure,
 )
-from config import ROOT
+from config import ROOT, IMAGE_EXTENSIONS
 
 bp = Blueprint("file", __name__)
 
@@ -73,7 +73,9 @@ def browse_view(rel):
                         entries.append({
                             "name": str(name_rel),
                             "is_dir": False,
+                            "is_image": filepath.suffix.lower() in IMAGE_EXTENSIONS,
                             "size": stat.st_size,
+                            "size_fmt": fmt_size(stat.st_size),
                             "mtime": stat.st_mtime,
                             "rel": str(filepath.relative_to(ROOT)),
                         })
@@ -87,10 +89,13 @@ def browse_view(rel):
                     continue
                 try:
                     stat = p.stat()
+                    is_dir = p.is_dir()
                     entries.append({
                         "name": p.name,
-                        "is_dir": p.is_dir(),
+                        "is_dir": is_dir,
+                        "is_image": (not is_dir) and (p.suffix.lower() in IMAGE_EXTENSIONS),
                         "size": stat.st_size if p.is_file() else None,
+                        "size_fmt": fmt_size(stat.st_size) if p.is_file() else None,
                         "mtime": stat.st_mtime,
                         "rel": str(p.relative_to(ROOT)),
                     })
@@ -129,6 +134,7 @@ def browse_view(rel):
             order=order,
             flat_truncated=flat_truncated if view_mode == "flat" else False,
             flat_max=FLAT_MAX,
+            image_extensions=sorted(IMAGE_EXTENSIONS),
         )
     if path.is_file():
         return render_file(path, rel)

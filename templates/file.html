@@ -2,6 +2,12 @@
 
 {% block title %}{{ rel.split('/')|last }} — doc-harbor{% endblock %}
 
+{% block extra_head %}
+{% if content_type == 'image' %}
+<link rel="stylesheet" href="{{ url_for('static', filename='image-viewer.css') }}?v={{ app_version }}">
+{% endif %}
+{% endblock %}
+
 {% block extra_css %}
 .file-header {
   display: flex;
@@ -12,15 +18,23 @@
   flex-wrap: wrap;
 }
 .file-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
   font-size: 0.95rem;
   color: var(--text-muted);
   font-weight: 400;
-  white-space: nowrap;
+  min-width: 0;
+}
+.file-title strong {
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
-.file-title strong { color: var(--text); }
-.file-actions { display: flex; gap: 0.5rem; flex-shrink: 0; }
+.file-actions { display: flex; gap: 0.5rem; flex-shrink: 1; flex-wrap: wrap; max-width: 100%; min-width: 0; }
 
 /* ── Markdown ── */
 .markdown-body {
@@ -145,20 +159,42 @@ html.dark .markdown-body pre {
 {% endblock %}
 
 {% block content %}
+{% set has_siblings = content_type == 'image' and sibling_images and sibling_images|length > 1 %}
+{% set prev_img = sibling_images[(current_image_index - 1) % (sibling_images|length)] if has_siblings else None %}
+{% set next_img = sibling_images[(current_image_index + 1) % (sibling_images|length)] if has_siblings else None %}
 <div class="file-header">
-  <span class="file-title"><strong>{{ rel.split('/')|last }}</strong></span>
+  <span class="file-title">
+    <strong id="dh-iv-title">{{ rel.split('/')|last }}</strong>
+    {% if has_siblings %}
+    <span id="dh-iv-counter" class="dh-iv-counter">{{ current_image_index + 1 }} / {{ sibling_images|length }}</span>
+    {% endif %}
+    {% if content_type == 'image' %}
+    <span id="dh-iv-meta" class="dh-iv-meta">{% if sibling_images %}{{ sibling_images[current_image_index].size_fmt }}{% endif %}</span>
+    {% endif %}
+  </span>
   <div class="file-actions">
-    <a class="btn" href="{{ url_for('file.download_view', rel=rel) }}">⬇ Ladda ner</a>
+    {% if has_siblings %}
+    <a id="dh-iv-header-prev" class="btn" href="{{ prev_img.url }}" title="Föregående bild (←)">‹ Föregående</a>
+    <a id="dh-iv-header-next" class="btn" href="{{ next_img.url }}" title="Nästa bild (→)">Nästa ›</a>
+    <button type="button" id="dh-iv-strip-toggle" class="btn" title="Visa eller dölj miniatyrer" aria-pressed="true">🎞 Miniatyrer</button>
+    {% endif %}
+    {% if content_type == 'image' %}
+    <button type="button" id="dh-iv-zoom-btn" class="btn" title="Växla zoom (Z)" aria-pressed="false">🔍 100%</button>
+    {% endif %}
+    <a id="dh-iv-download" class="btn" href="{{ url_for('file.download_view', rel=rel) }}">⬇ Ladda ner</a>
     {% if is_editable and request.user_role != 'read-only' %}
     <a class="btn btn-primary" href="{{ url_for('file.edit_view', rel=rel) }}">✏️ Redigera</a>
     {% endif %}
-    {% if version_count %}
+    {% if content_type == 'image' %}
+    <a id="dh-iv-history" class="btn" href="{{ url_for('file.history_view', rel=rel) }}" {% if not version_count %}hidden{% endif %}>🕓 Historik ({{ version_count }})</a>
+    {% elif version_count %}
     <a class="btn" href="{{ url_for('file.history_view', rel=rel) }}">🕓 Historik ({{ version_count }})</a>
     {% endif %}
     {% set fname = rel.split('/')|last %}
     {% if request.user_role != 'read-only' %}
-    <form method="POST" action="{{ url_for('file.delete_view', rel=rel) }}" style="display:inline"
-          onsubmit='return confirm({{ ("Radera " ~ fname ~ "? Detta går inte att ångra.")|tojson }})'>
+    <form id="dh-iv-delete-form" method="POST" action="{{ url_for('file.delete_view', rel=rel) }}" style="display:inline"
+          data-filename="{{ fname }}"
+          onsubmit="return confirm('Radera ' + this.dataset.filename + '? Detta går inte att ångra.')">
       <button type="submit" class="btn" style="color:#cf222e;border-color:#cf222e;">🗑 Radera</button>
     </form>
     {% endif %}
@@ -173,9 +209,28 @@ html.dark .markdown-body pre {
   <div class="code-body">{{ content|safe }}</div>
 
 {% elif content_type == 'image' %}
-  <div class="image-body">
-    <img src="{{ url_for('file.image_view', rel=rel) }}" alt="{{ rel.split('/')|last }}">
+  <div class="dh-iv-shell">
+    <div id="dh-iv-stage" class="dh-iv-stage">
+      {% if has_siblings %}
+      <a id="dh-iv-prev" class="dh-iv-nav dh-iv-nav-prev" href="{{ prev_img.url }}" aria-label="Föregående bild" title="Föregående bild (←)">‹</a>
+      {% endif %}
+      <div class="dh-iv-spinner" aria-hidden="true"></div>
+      <img id="dh-iv-img" class="dh-iv-img" src="{{ url_for('file.image_view', rel=rel) }}" alt="{{ rel.split('/')|last }}">
+      {% if has_siblings %}
+      <a id="dh-iv-next" class="dh-iv-nav dh-iv-nav-next" href="{{ next_img.url }}" aria-label="Nästa bild" title="Nästa bild (→)">›</a>
+      {% endif %}
+    </div>
+    <div id="dh-iv-strip" class="dh-iv-strip" {% if not has_siblings %}hidden{% endif %}></div>
+    <div id="dh-iv-live" class="dh-sr-only" aria-live="polite" aria-atomic="true"></div>
   </div>
+  <script src="{{ url_for('static', filename='image-viewer.js') }}?v={{ app_version }}"></script>
+  <script>
+    DHImageViewer.initInline({
+      images: {{ sibling_images|tojson }},
+      initialIndex: {{ current_image_index|tojson }},
+      upUrl: {{ up|tojson }},
+    });
+  </script>
 
 {% elif content_type == 'html' %}
   <div class="html-preview-toolbar">

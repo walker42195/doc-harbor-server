@@ -2,6 +2,10 @@
 
 {% block title %}{% if crumbs and crumbs|length > 1 %}{{ crumbs[-1][0] }} — {% endif %}doc-harbor{% endblock %}
 
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='image-viewer.css') }}?v={{ app_version }}">
+{% endblock %}
+
 {% block extra_css %}
 main {
   max-width: 100% !important;
@@ -637,13 +641,13 @@ main {
           </tr>
           {% endif %}
           {% for e in entries %}
-          <tr class="file-row" {% if request.user_role != 'read-only' %}draggable="true"{% endif %} data-rel="{{ e.rel }}" data-name="{{ e.name }}" data-isdir="{{ 'true' if e.is_dir else 'false' }}">
+          <tr class="file-row" {% if request.user_role != 'read-only' %}draggable="true"{% endif %} data-rel="{{ e.rel }}" data-name="{{ e.name }}" data-isdir="{{ 'true' if e.is_dir else 'false' }}" data-isimage="{{ 'true' if e.is_image else 'false' }}" data-sizefmt="{{ e.size_fmt or '' }}">
             <td>
               {% if e.is_dir %}
                 <i class="icon">📁</i>
               {% elif e.name.endswith('.md') %}
                 <i class="icon">📝</i>
-              {% elif e.name.endswith(('.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp')) %}
+              {% elif e.is_image %}
                 <i class="icon">🖼</i>
               {% elif e.name.endswith(('.ts', '.dart', '.py', '.js', '.kt', '.swift', '.go', '.rs')) %}
                 <i class="icon">💻</i>
@@ -656,7 +660,11 @@ main {
               {% else %}
                 <i class="icon">📄</i>
               {% endif %}
+              {% if e.is_image and (sort_by != 'name' or order != 'asc') %}
+              <a class="item-link" href="{{ url_for('file.browse_view', rel=e.rel, sort=sort_by if sort_by != 'name' else None, order=order if order != 'asc' else None) }}">{{ e.name }}</a>
+              {% else %}
               <a class="item-link" href="{{ url_for('file.browse_view', rel=e.rel) }}">{{ e.name }}</a>
+              {% endif %}
             </td>
             <td class="col-size">
               {% if e.size is not none %}{{ fmt_size(e.size) }}{% else %}—{% endif %}
@@ -764,7 +772,37 @@ main {
 </div>
 {% endif %}
 
+<!-- Bild-lightbox (<dialog>) -->
+<dialog id="dh-lightbox" class="dh-lightbox" aria-labelledby="dh-lb-title">
+  <div class="dh-lb-bar">
+    <div class="dh-lb-title-group">
+      <h1 id="dh-lb-title" class="dh-lb-title"></h1>
+      <span id="dh-lb-counter" class="dh-iv-counter"></span>
+      <span id="dh-lb-meta" class="dh-iv-meta"></span>
+    </div>
+    <div class="dh-lb-actions">
+      <button type="button" id="dh-lb-zoom" class="dh-lb-btn" title="Växla zoom (Z)" aria-pressed="false">🔍 100%</button>
+      <button type="button" id="dh-lb-strip-toggle" class="dh-lb-btn" title="Visa eller dölj miniatyrer" aria-pressed="true">🎞 Miniatyrer</button>
+      <a id="dh-lb-open-page" class="dh-lb-btn" href="#" title="Öppna filsidan (med versionshistorik)">↗ Öppna sida</a>
+      <a id="dh-lb-download" class="dh-lb-btn" href="#">⬇ Ladda ner</a>
+      {% if request.user_role != 'read-only' %}
+      <button type="button" id="dh-lb-delete" class="dh-lb-btn dh-lb-btn-danger">🗑 Radera</button>
+      {% endif %}
+      <button type="button" id="dh-lb-close" class="dh-lb-btn" aria-label="Stäng bildvisare" autofocus>✕ Stäng</button>
+    </div>
+  </div>
+  <div id="dh-lb-stage" class="dh-iv-stage">
+    <button type="button" id="dh-lb-prev" class="dh-iv-nav dh-iv-nav-prev" aria-label="Föregående bild" title="Föregående bild (←)">‹</button>
+    <div class="dh-iv-spinner" aria-hidden="true"></div>
+    <img id="dh-lb-img" class="dh-iv-img" src="" alt="">
+    <button type="button" id="dh-lb-next" class="dh-iv-nav dh-iv-nav-next" aria-label="Nästa bild" title="Nästa bild (→)">›</button>
+  </div>
+  <div id="dh-lb-strip" class="dh-iv-strip"></div>
+  <div id="dh-lb-live" class="dh-sr-only" aria-live="polite" aria-atomic="true"></div>
+</dialog>
+
 <script src="{{ url_for('static', filename='modules.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='image-viewer.js') }}?v={{ app_version }}"></script>
 <script>
 // Modal helpers
 function openModal(id) {
@@ -783,6 +821,53 @@ const currentUsername = {{ request.username|tojson }};
 const isReadOnly = (userRole === "read-only");
 const rootBrowsePath = (userRole === 'admin') ? '' : 'Users/' + currentUsername;
 const viewMode = {{ view_mode|tojson }};
+const currentSort = {{ sort_by|tojson }};
+const currentOrder = {{ order|tojson }};
+const imageExtensions = {{ image_extensions|tojson }};
+
+function isImageFilename(name) {
+  if (!name) return false;
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return false;
+  return imageExtensions.includes(name.slice(dot).toLowerCase());
+}
+
+function buildBrowseQuery() {
+  const params = new URLSearchParams();
+  if (currentSort && currentSort !== 'name') params.set('sort', currentSort);
+  if (currentOrder && currentOrder !== 'asc') params.set('order', currentOrder);
+  const qs = params.toString();
+  return qs ? '?' + qs : '';
+}
+
+function collectDirectoryImages() {
+  const qs = buildBrowseQuery();
+  const rows = Array.from(document.querySelectorAll('.file-row[data-isimage="true"]'));
+  return rows.map((row) => {
+    const rel = row.getAttribute('data-rel');
+    const name = row.getAttribute('data-name') || rel.split('/').pop();
+    const sizeFmt = row.getAttribute('data-sizefmt') || '';
+    const enc = encodeRelPath(rel);
+    return {
+      name: name,
+      rel: rel,
+      size_fmt: sizeFmt,
+      url: '/browse/' + enc + qs,
+      image_url: '/image/' + enc,
+      download_url: '/download/' + enc,
+    };
+  });
+}
+
+let dhLightbox = null;
+function openImageLightboxForRel(rel) {
+  if (!dhLightbox) return false;
+  const imgs = collectDirectoryImages();
+  const idx = imgs.findIndex((item) => item.rel === rel);
+  if (idx < 0) return false;
+  dhLightbox.open(imgs, idx);
+  return true;
+}
 
 // Column Resizing logic
 function initResizableColumns(table) {
@@ -919,7 +1004,12 @@ fileRows.forEach((row, index) => {
     // Normal single click: Select only this row
     else {
       if (e.target.closest('a.item-link')) {
-        return; // normal navigation
+        if (row.getAttribute('data-isimage') === 'true' && !e.altKey && e.button === 0) {
+          if (openImageLightboxForRel(rel)) {
+            e.preventDefault();
+          }
+        }
+        return; // normal navigation or lightbox
       }
       selectedRels.clear();
       selectedRels.add(rel);
@@ -932,6 +1022,10 @@ fileRows.forEach((row, index) => {
   // Double click row to open/navigate
   row.addEventListener('dblclick', function(e) {
     if (e.target.closest('button') || e.target.closest('form')) return;
+    if (row.getAttribute('data-isimage') === 'true') {
+      const rel = row.getAttribute('data-rel');
+      if (openImageLightboxForRel(rel)) return;
+    }
     const link = row.querySelector('a.item-link');
     if (link) {
       window.location.href = link.href;
@@ -1332,7 +1426,11 @@ if (ctxOpen) {
     contextMenu.style.display = 'none';
     if (selectedRels.size === 1) {
       const rel = Array.from(selectedRels)[0];
-      window.location.href = `/browse/${rel}`;
+      const row = fileRows.find(r => r.getAttribute('data-rel') === rel);
+      if (row && row.getAttribute('data-isimage') === 'true' && openImageLightboxForRel(rel)) {
+        return;
+      }
+      window.location.href = `/browse/${encodeRelPath(rel)}`;
     }
   });
 }
@@ -1479,6 +1577,9 @@ if (ctxDelete) {
 
 // Keyboard shortcuts
 document.addEventListener('keydown', function(e) {
+  if (document.querySelector('dialog[open]')) {
+    return;
+  }
   if (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') {
     return;
   }
@@ -1915,14 +2016,15 @@ async function runSizeAnalysis() {
     entries.forEach(e => {
       const percent = (e.size / maxSize) * 100;
       const sizeStr = formatSizeJS(e.size);
-      const icon = e.is_dir ? '📁' : '📄';
+      const isImg = !e.is_dir && isImageFilename(e.name);
+      const icon = e.is_dir ? '📁' : (isImg ? '🖼' : '📄');
       
       // Links inside size view should preserve ?view=size
-      const viewLink = e.is_dir ? `/browse/${e.rel}?view=size` : `/browse/${e.rel}`;
+      const viewLink = e.is_dir ? `/browse/${encodeRelPath(e.rel)}?view=size` : `/browse/${encodeRelPath(e.rel)}`;
       const countLabel = e.is_dir ? `${e.count} st` : '—';
       
       tableHtml += `
-        <tr class="file-row" ${!isReadOnly ? 'draggable="true"' : ''} data-rel="${e.rel}" data-name="${e.name}" data-isdir="${e.is_dir ? 'true' : 'false'}">
+        <tr class="file-row" ${!isReadOnly ? 'draggable="true"' : ''} data-rel="${e.rel}" data-name="${e.name}" data-isdir="${e.is_dir ? 'true' : 'false'}" data-isimage="${isImg ? 'true' : 'false'}" data-sizefmt="${!e.is_dir ? sizeStr : ''}">
           <td>
             <i class="icon">${icon}</i>
             <a class="item-link" href="${viewLink}">${e.name}</a>
@@ -2008,7 +2110,14 @@ function rebindRowEvents() {
           selectedRels.add(fileRows[i].getAttribute('data-rel'));
         }
       } else {
-        if (e.target.closest('a.item-link')) return;
+        if (e.target.closest('a.item-link')) {
+          if (row.getAttribute('data-isimage') === 'true' && !e.altKey && e.button === 0) {
+            if (openImageLightboxForRel(rel)) {
+              e.preventDefault();
+            }
+          }
+          return;
+        }
         selectedRels.clear();
         selectedRels.add(rel);
         lastClickedIndex = index;
@@ -2019,6 +2128,10 @@ function rebindRowEvents() {
     // Double click navigation
     row.addEventListener('dblclick', function(e) {
       if (e.target.closest('button') || e.target.closest('form')) return;
+      if (row.getAttribute('data-isimage') === 'true') {
+        const rel = row.getAttribute('data-rel');
+        if (openImageLightboxForRel(rel)) return;
+      }
       const link = row.querySelector('a.item-link');
       if (link) window.location.href = link.href;
     });
@@ -2214,6 +2327,39 @@ async function newGanttHere() {
 
 // Start tree rendering on load
 document.addEventListener('DOMContentLoaded', async function() {
+  if (window.DHImageViewer) {
+    dhLightbox = DHImageViewer.createLightbox({
+      isReadOnly: isReadOnly,
+      onDelete: async (item) => {
+        try {
+          const res = await fetch('/delete-batch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ targets: [item.rel] }),
+            credentials: 'same-origin',
+          });
+          const data = await res.json();
+          if (!data.success) {
+            alert('Fel vid radering: ' + (data.errors ? data.errors.join('\n') : data.error));
+            return false;
+          }
+          const idx = fileRows.findIndex(r => r.getAttribute('data-rel') === item.rel);
+          if (idx >= 0) {
+            fileRows[idx].remove();
+            fileRows.splice(idx, 1);
+          }
+          selectedRels.delete(item.rel);
+          updateSelectionUI();
+          showToast('Raderade ' + item.name);
+          return true;
+        } catch (err) {
+          alert('Nätverksfel vid radering: ' + err);
+          return false;
+        }
+      },
+    });
+  }
+
   restoreSidebarSections('sec-tree');
   revealCurrentPath();
 

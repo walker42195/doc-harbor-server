@@ -1,0 +1,423 @@
+/* ── Doc-Harbor Bildvisare (inline + lightbox) ────────────────────────────── */
+
+.btn[hidden],
+.dh-lb-btn[hidden],
+.dh-iv-nav[hidden],
+.dh-iv-counter[hidden],
+.dh-iv-strip[hidden] {
+  display: none !important;
+}
+
+.dh-sr-only {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* ── Inline bildvisare (file.html) ───────────────────────────────────────── */
+.dh-iv-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  margin-left: 0.5rem;
+  white-space: nowrap;
+}
+.dh-iv-counter {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.dh-iv-shell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dh-iv-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 300px;
+  height: clamp(320px, calc(100vh - 18rem), 76vh);
+  padding: 1rem 3.75rem;
+  background: var(--bg);
+  overflow: hidden;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.dh-iv-stage.is-zoomed {
+  display: block;
+  overflow: auto;
+  padding: 1rem;
+  text-align: center;
+  touch-action: pan-x pan-y;
+}
+
+.dh-iv-img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14);
+  cursor: zoom-in;
+  transition: opacity 0.14s ease;
+  display: block;
+  margin: auto;
+}
+
+.dh-iv-stage.is-zoomed .dh-iv-img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+  display: inline-block;
+  margin: 0;
+}
+
+.dh-iv-img.is-loading {
+  opacity: 0.35;
+}
+
+.dh-iv-spinner {
+  position: absolute;
+  width: 30px;
+  height: 30px;
+  border: 3px solid rgba(127, 127, 127, 0.25);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: dh-iv-spin 0.8s linear infinite;
+  pointer-events: none;
+  display: none;
+}
+.dh-iv-stage.is-loading .dh-iv-spinner {
+  display: block;
+}
+@keyframes dh-iv-spin {
+  to { transform: rotate(360deg); }
+}
+
+.dh-iv-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--text);
+  font-size: 1.5rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  text-decoration: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  transition: background 0.12s ease, transform 0.12s ease, border-color 0.12s ease;
+}
+.dh-iv-nav:hover {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--accent);
+  text-decoration: none;
+}
+.dh-iv-nav:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.dh-iv-nav-prev { left: 0.75rem; }
+.dh-iv-nav-next { right: 0.75rem; }
+
+.dh-iv-stage.is-zoomed .dh-iv-nav {
+  position: fixed;
+}
+
+/* ── Miniatyrremsa (filmstrip) ───────────────────────────────────────────── */
+.dh-iv-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.6rem 0.75rem;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.dh-iv-strip[hidden] {
+  display: none;
+}
+
+.dh-iv-thumb {
+  flex: 0 0 auto;
+  width: 60px;
+  height: 46px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 2px solid transparent;
+  background: var(--bg);
+  cursor: pointer;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.72;
+  transition: opacity 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+.dh-iv-thumb:hover {
+  opacity: 1;
+  border-color: var(--border);
+}
+.dh-iv-thumb.active {
+  opacity: 1;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.dh-iv-thumb:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  opacity: 1;
+}
+.dh-iv-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 3px;
+  display: block;
+}
+
+/* ── Lightbox <dialog> (directory.html) ──────────────────────────────────── */
+dialog.dh-lightbox {
+  border: none;
+  padding: 0;
+  margin: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: 100vw;
+  max-height: 100dvh;
+  background: transparent;
+  color: #f0f6fc;
+}
+
+dialog.dh-lightbox[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.dh-lightbox:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.dh-lightbox::backdrop {
+  background: rgba(8, 11, 16, 0.9);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.dh-lb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 1rem;
+  background: rgba(13, 17, 23, 0.92);
+  border-bottom: 1px solid rgba(240, 246, 252, 0.12);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.dh-lb-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.dh-lb-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #f0f6fc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dh-lb-bar .dh-iv-counter {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #f0f6fc;
+}
+
+.dh-lb-bar .dh-iv-meta {
+  color: #9ca3af;
+  margin-left: 0;
+}
+
+.dh-lb-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.dh-lb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  min-height: 34px;
+  padding: 0.3rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid rgba(240, 246, 252, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f0f6fc;
+  font-size: 0.82rem;
+  font-family: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.dh-lb-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(240, 246, 252, 0.4);
+  color: #ffffff;
+  text-decoration: none;
+}
+.dh-lb-btn:focus-visible {
+  outline: 3px solid #58a6ff;
+  outline-offset: 2px;
+}
+.dh-lb-btn-danger {
+  border-color: rgba(248, 81, 73, 0.55);
+  color: #ff7b72;
+}
+.dh-lb-btn-danger:hover {
+  background: rgba(248, 81, 73, 0.22);
+  border-color: #f85149;
+  color: #ffa198;
+}
+
+.dh-lightbox .dh-iv-stage {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  background: transparent;
+  padding: 1rem 4rem;
+}
+
+.dh-lightbox .dh-iv-stage.is-zoomed {
+  padding: 1rem;
+}
+
+.dh-lightbox .dh-iv-img {
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
+}
+
+.dh-lightbox .dh-iv-nav {
+  background: rgba(22, 27, 34, 0.78);
+  border-color: rgba(240, 246, 252, 0.22);
+  color: #f0f6fc;
+}
+.dh-lightbox .dh-iv-nav:hover {
+  background: rgba(22, 27, 34, 0.96);
+  border-color: #58a6ff;
+  color: #58a6ff;
+}
+
+.dh-lightbox .dh-iv-strip {
+  background: rgba(13, 17, 23, 0.92);
+  border-top: 1px solid rgba(240, 246, 252, 0.12);
+  flex-shrink: 0;
+}
+
+.dh-lightbox .dh-iv-thumb {
+  background: rgba(255, 255, 255, 0.06);
+}
+.dh-lightbox .dh-iv-thumb.active {
+  border-color: #58a6ff;
+  box-shadow: 0 0 0 1px #58a6ff;
+}
+
+/* ── Högkontrastläge (ljust högkontrast från base.html) ──────────────────── */
+html.hc:not(.dark) dialog.dh-lightbox::backdrop {
+  background: rgba(255, 255, 255, 0.96);
+}
+html.hc:not(.dark) .dh-lb-bar,
+html.hc:not(.dark) .dh-lightbox .dh-iv-strip {
+  background: #ffffff;
+  border-color: #000000;
+  color: #000000;
+}
+html.hc:not(.dark) .dh-lb-title,
+html.hc:not(.dark) .dh-lb-bar .dh-iv-counter,
+html.hc:not(.dark) .dh-lb-bar .dh-iv-meta,
+html.hc:not(.dark) .dh-lb-btn,
+html.hc:not(.dark) .dh-lightbox .dh-iv-nav {
+  color: #000000 !important;
+  background: #ffffff;
+  border-color: #000000;
+}
+
+/* ── Smala skärmar / mobil ───────────────────────────────────────────────── */
+@media (max-width: 700px) {
+  .dh-iv-stage,
+  .dh-lightbox .dh-iv-stage {
+    padding: 0.5rem 0.5rem;
+  }
+  .dh-iv-nav {
+    width: 44px;
+    height: 44px;
+    opacity: 0.85;
+  }
+  .dh-iv-nav-prev { left: 0.4rem; }
+  .dh-iv-nav-next { right: 0.4rem; }
+  .dh-lb-bar {
+    padding: 0.5rem 0.65rem;
+    gap: 0.45rem;
+  }
+  .dh-lb-btn {
+    padding: 0.3rem 0.5rem;
+    font-size: 0.78rem;
+  }
+  .dh-iv-thumb {
+    width: 52px;
+    height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dh-iv-img,
+  .dh-iv-nav,
+  .dh-iv-thumb,
+  .dh-lb-btn {
+    transition: none;
+  }
+}

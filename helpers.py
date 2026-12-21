@@ -155,11 +155,83 @@ def make_breadcrumbs(rel: str):
     return crumbs
 
 
-def parent_url(rel: str) -> str:
+def parent_url(rel: str, **query) -> str:
     if "/" in rel:
         parent = rel.rsplit("/", 1)[0]
-        return url_for("file.browse_view", rel=parent)
+        return url_for("file.browse_view", rel=parent, **query)
+    if query:
+        return url_for("file.browse_view", rel="", **query)
     return url_for("file.index")
+
+
+def _list_sibling_images(path: Path, sort_by: str = "name", order: str = "asc"):
+    if sort_by not in ("name", "size", "mtime"):
+        sort_by = "name"
+    if order not in ("asc", "desc"):
+        order = "asc"
+
+    parent = path.parent
+    has_versions_root = (parent / ".versions").is_dir()
+    items = []
+    try:
+        for p in parent.iterdir():
+            if p.name.startswith(".") or not p.is_file():
+                continue
+            if p.suffix.lower() not in IMAGE_EXTENSIONS:
+                continue
+            try:
+                stat = p.stat()
+                img_rel = str(p.relative_to(ROOT))
+            except (FileNotFoundError, ValueError):
+                continue
+            items.append({
+                "name": p.name,
+                "rel": img_rel,
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+                "version_count": len(_list_versions(p)) if has_versions_root else 0,
+            })
+    except OSError:
+        pass
+
+    reverse = order == "desc"
+    if sort_by == "size":
+        items.sort(key=lambda e: e["size"], reverse=reverse)
+    elif sort_by == "mtime":
+        items.sort(key=lambda e: e["mtime"], reverse=reverse)
+    else:
+        items.sort(key=lambda e: e["name"].lower(), reverse=reverse)
+
+    query = {}
+    if sort_by != "name":
+        query["sort"] = sort_by
+    if order != "asc":
+        query["order"] = order
+
+    result = []
+    current_index = 0
+    try:
+        current_rel = str(path.relative_to(ROOT))
+    except ValueError:
+        current_rel = ""
+
+    for idx, item in enumerate(items):
+        if item["rel"] == current_rel:
+            current_index = idx
+        result.append({
+            "name": item["name"],
+            "rel": item["rel"],
+            "size": item["size"],
+            "size_fmt": fmt_size(item["size"]),
+            "url": url_for("file.browse_view", rel=item["rel"], **query),
+            "image_url": url_for("file.image_view", rel=item["rel"]),
+            "download_url": url_for("file.download_view", rel=item["rel"]),
+            "delete_url": url_for("file.delete_view", rel=item["rel"]),
+            "history_url": url_for("file.history_view", rel=item["rel"]),
+            "version_count": item["version_count"],
+        })
+
+    return result, current_index
 
 
 # ── Version helpers ──────────────────────────────────────────────────────────
@@ -232,13 +304,27 @@ def render_file(path: Path, rel: str):
         return redirect(url_for("gantt.gantt_view", rel=rel))
     suffix = path.suffix.lower()
     crumbs = make_breadcrumbs(rel)
-    up = parent_url(rel)
+    sort_by = request.args.get("sort", "name")
+    order = request.args.get("order", "asc")
+    if sort_by not in ("name", "size", "mtime"):
+        sort_by = "name"
+    if order not in ("asc", "desc"):
+        order = "asc"
+    up_query = {}
+    if sort_by != "name":
+        up_query["sort"] = sort_by
+    if order != "asc":
+        up_query["order"] = order
+    up = parent_url(rel, **up_query)
     version_count = len(_list_versions(path))
 
     if suffix in IMAGE_EXTENSIONS:
+        sibling_images, current_image_index = _list_sibling_images(path, sort_by=sort_by, order=order)
         return render_template(
             "file.html", rel=rel, crumbs=crumbs, up=up,
             content_type="image", is_editable=False, version_count=version_count,
+            sibling_images=sibling_images, current_image_index=current_image_index,
+            sort_by=sort_by, order=order,
         )
 
     if suffix in TEXT_EXTENSIONS or suffix == "":
