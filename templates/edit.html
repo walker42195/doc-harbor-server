@@ -4,7 +4,7 @@
 
 {% block extra_head %}
 {% if file_ext == '.html' %}
-<link href="https://cdn.quilljs.com/1.3.7/quill.snow.css" rel="stylesheet">
+<link href="{{ url_for('static', filename='vendor/quill/quill.snow.css') }}?v={{ app_version }}" rel="stylesheet">
 {% endif %}
 {% endblock %}
 
@@ -106,16 +106,44 @@ textarea:focus { border-color: #0969da; box-shadow: 0 0 0 3px rgba(9,105,218,0.1
   flex-direction: column;
   min-height: calc(100vh - 12rem);
 }
+.md-editor-container.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  align-items: stretch;
+}
+.md-editor-container.split #pane-write,
+.md-editor-container.split #pane-preview {
+  display: flex !important;
+}
+.md-editor-container.split .md-preview {
+  max-height: calc(100vh - 12.5rem);
+}
+@media (max-width: 960px) {
+  #tab-split { display: none; }
+  .md-editor-container.split { display: flex; flex-direction: column; }
+}
 .md-pane {
   display: flex;
   flex-direction: column;
   flex-grow: 1;
+  min-width: 0;
 }
 .md-pane textarea {
   border-radius: 0 0 8px 8px;
   min-height: calc(100vh - 15rem);
   flex-grow: 1;
   resize: vertical;
+}
+.md-pane textarea.img-drop-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(9, 105, 218, 0.25);
+}
+.md-paste-status {
+  margin-left: auto;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  align-self: center;
 }
 .md-preview {
   background: var(--surface);
@@ -134,6 +162,9 @@ textarea:focus { border-color: #0969da; box-shadow: 0 0 0 3px rgba(9,105,218,0.1
 .md-preview p  { margin: 0.75rem 0; }
 .md-preview ul, .md-preview ol { margin: 0.75rem 0 0.75rem 1.6rem; }
 .md-preview li { margin: 0.2rem 0; }
+.md-preview li.md-task-item { list-style: none; margin-left: -1.35rem; }
+.md-preview input.md-task-cb { margin-right: 0.45rem; accent-color: var(--accent); vertical-align: middle; }
+.md-preview img { max-width: 100%; border-radius: 4px; }
 .md-preview code { background: #f3f4f6; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.875em; }
 .md-preview pre { background: #f6f8fa; border: 1px solid var(--border); border-radius: 6px; padding: 1rem; overflow-x: auto; margin: 1rem 0; }
 .md-preview pre code { background: none; padding: 0; }
@@ -143,8 +174,16 @@ textarea:focus { border-color: #0969da; box-shadow: 0 0 0 3px rgba(9,105,218,0.1
 .md-preview th { background: var(--bg); font-weight: 600; }
 .md-preview a { color: var(--accent); }
 .md-preview hr { border: none; border-top: 1px solid var(--border); margin: 1.5rem 0; }
+.dh-mermaid { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; margin: 1rem 0; overflow-x: auto; text-align: center; }
+.dh-mermaid svg { max-width: 100%; height: auto; }
+.dh-mermaid-err-msg { color: #cf222e; font-size: 0.82rem; margin-bottom: 0.5rem; text-align: left; }
 html.dark .md-preview code { background: #21262d; color: #ff7b72; }
 html.dark .md-preview pre { background: #161b22; }
+html.dark .ql-stroke { stroke: var(--text); }
+html.dark .ql-fill { fill: var(--text); }
+html.dark .ql-picker-label { color: var(--text); }
+html.dark .ql-picker-options { background: var(--surface); border-color: var(--border); }
+main { max-width: 1400px !important; }
 
 
 /* ── Quill rich editor ── */
@@ -182,11 +221,13 @@ html.dark .md-preview pre { background: #161b22; }
 
   {% elif file_ext == '.md' %}
   <div class="md-tabs">
-    <button type="button" class="tab-btn active" id="tab-write" onclick="switchMdTab('write')">Skriv</button>
+    <button type="button" class="tab-btn" id="tab-write" onclick="switchMdTab('write')">Skriv</button>
+    <button type="button" class="tab-btn active" id="tab-split" onclick="switchMdTab('split')">Delad vy</button>
     <button type="button" class="tab-btn" id="tab-preview" onclick="switchMdTab('preview')">Förhandsgranska</button>
+    <span class="md-paste-status" id="md-paste-status">Tips: Klistra in bilder med Ctrl+V eller släpp dem i textrutan</span>
   </div>
 
-  <div class="md-editor-container">
+  <div class="md-editor-container" id="md-editor-container">
     <!-- Skrivläge -->
     <div id="pane-write" class="md-pane">
       <div class="md-toolbar" id="md-toolbar">
@@ -198,15 +239,19 @@ html.dark .md-preview pre { background: #161b22; }
         <button type="button" onclick="prefixMd('## ')"  title="Rubrik 2">H2</button>
         <button type="button" onclick="prefixMd('### ')" title="Rubrik 3">H3</button>
         <div class="sep"></div>
-        <button type="button" onclick="prefixMd('- ')"   title="Punktlista">&#8226; Lista</button>
-        <button type="button" onclick="prefixMd('1. ')"  title="Numrerad lista">1. Lista</button>
-        <button type="button" onclick="prefixMd('> ')"   title="Citat">&rsaquo; Citat</button>
+        <button type="button" onclick="prefixMd('- ')"     title="Punktlista">&#8226; Lista</button>
+        <button type="button" onclick="prefixMd('- [ ] ')" title="Checklista">&#9744; Checklista</button>
+        <button type="button" onclick="prefixMd('1. ')"    title="Numrerad lista">1. Lista</button>
+        <button type="button" onclick="prefixMd('> ')"     title="Citat">&rsaquo; Citat</button>
         <div class="sep"></div>
         <button type="button" onclick="wrapMd('\`','\`','kod')"             title="Infogad kod">`kod`</button>
         <button type="button" onclick="wrapMd('\`\`\`\n','\n\`\`\`','kod här')" title="Kodblock">```block```</button>
+        <button type="button" onclick="insertMd('\n```mermaid\nflowchart LR\n  A[Start] --> B[Klart]\n```\n')" title="Infoga Mermaid-diagram">Mermaid</button>
         <div class="sep"></div>
         <button type="button" onclick="insertLink()"        title="Länk">&#128279; Länk</button>
+        <button type="button" onclick="document.getElementById('md-img-picker').click()" title="Infoga bild">🖼️ Bild</button>
         <button type="button" onclick="insertMd('\n---\n')" title="Horisontell linje">&#8212; Linje</button>
+        <input type="file" id="md-img-picker" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
       </div>
       <textarea name="content" id="md-source" spellcheck="true">{{ content }}</textarea>
     </div>
@@ -224,7 +269,7 @@ html.dark .md-preview pre { background: #161b22; }
 </form>
 
 {% if file_ext == '.html' %}
-<script src="https://cdn.quilljs.com/1.3.7/quill.min.js"></script>
+<script src="{{ url_for('static', filename='vendor/quill/quill.min.js') }}?v={{ app_version }}"></script>
 <script>
   var Font = Quill.import('formats/font');
   Font.whitelist = ['serif', 'monospace', 'arial', 'times', 'georgia'];
@@ -269,35 +314,161 @@ html.dark .md-preview pre { background: #161b22; }
 </script>
 
 {% elif file_ext == '.md' %}
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="{{ url_for('static', filename='vendor/marked/marked.min.js') }}?v={{ app_version }}"></script>
+<script src="{{ url_for('static', filename='md-render.js') }}?v={{ app_version }}"></script>
 <script>
   const src = document.getElementById('md-source');
   const preview = document.getElementById('md-preview');
+  const editorContainer = document.getElementById('md-editor-container');
+  const pasteStatus = document.getElementById('md-paste-status');
+  const DOC_REL = {{ rel | tojson }};
+  const DOC_DIR = DOC_REL.includes('/') ? DOC_REL.slice(0, DOC_REL.lastIndexOf('/')) : '';
+  const MERMAID_URL = {{ (url_for('static', filename='vendor/mermaid/mermaid.min.js') ~ '?v=' ~ app_version) | tojson }};
+  let mermaidLoadPromise = null;
+  let previewTimer = null;
 
-  function update() { preview.innerHTML = marked.parse(src.value); }
+  function ensureMermaidLoaded() {
+    if (typeof window.mermaid !== 'undefined') return Promise.resolve();
+    if (!mermaidLoadPromise) {
+      mermaidLoadPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = MERMAID_URL;
+        s.onload = () => resolve();
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+    }
+    return mermaidLoadPromise;
+  }
+
+  function renderPreviewNow() {
+    preview.innerHTML = marked.parse(src.value, { gfm: true, breaks: true });
+    DHMarkdown.disableTaskCheckboxes(preview);
+    DHMarkdown.rewriteRelativeImages(preview, DOC_DIR, '/image/');
+    if (preview.querySelector('pre > code.language-mermaid')) {
+      ensureMermaidLoaded().then(() => DHMarkdown.renderMermaid(preview)).catch(() => {});
+    }
+  }
+
+  function update() {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(renderPreviewNow, 180);
+  }
   src.addEventListener('input', update);
-  update();
 
   function switchMdTab(mode) {
     const tabWrite = document.getElementById('tab-write');
+    const tabSplit = document.getElementById('tab-split');
     const tabPreview = document.getElementById('tab-preview');
     const paneWrite = document.getElementById('pane-write');
     const panePreview = document.getElementById('pane-preview');
 
+    if (mode === 'split' && window.innerWidth <= 960) {
+      mode = 'write';
+    }
+    try { localStorage.setItem('dh_md_mode', mode); } catch (_) {}
+
+    tabWrite.classList.toggle('active', mode === 'write');
+    tabSplit.classList.toggle('active', mode === 'split');
+    tabPreview.classList.toggle('active', mode === 'preview');
+    editorContainer.classList.toggle('split', mode === 'split');
+
     if (mode === 'write') {
-      tabWrite.classList.add('active');
-      tabPreview.classList.remove('active');
       paneWrite.style.display = 'flex';
       panePreview.style.display = 'none';
       src.focus();
+    } else if (mode === 'split') {
+      paneWrite.style.display = 'flex';
+      panePreview.style.display = 'flex';
+      renderPreviewNow();
     } else {
-      tabWrite.classList.remove('active');
-      tabPreview.classList.add('active');
       paneWrite.style.display = 'none';
-      panePreview.style.display = 'block';
-      update();
+      panePreview.style.display = 'flex';
+      renderPreviewNow();
     }
   }
+
+  // Initiera standardläge (delad vy på bred skärm, annars skrivläge)
+  (function initMdMode() {
+    let saved = null;
+    try { saved = localStorage.getItem('dh_md_mode'); } catch (_) {}
+    if (saved && ['write', 'split', 'preview'].includes(saved)) {
+      switchMdTab(saved);
+    } else {
+      switchMdTab(window.innerWidth > 960 ? 'split' : 'write');
+    }
+  })();
+
+  // Klistra in / släpp / välj bild direkt i Markdown
+  async function uploadAndInsertImage(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    const placeholder = `![Laddar upp ${file.name || 'bild'}...]()`;
+    const start = src.selectionStart;
+    const end = src.selectionEnd;
+    src.setRangeText(placeholder, start, end);
+    src.selectionStart = src.selectionEnd = start + placeholder.length;
+    pasteStatus.textContent = 'Laddar upp bild...';
+    try {
+      const fd = new FormData();
+      fd.append('doc_rel', DOC_REL);
+      fd.append('image', file, file.name || 'clipboard.png');
+      const res = await fetch('/api/paste-image', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok || !data.markdown_path) {
+        throw new Error(data.error || 'Uppladdning misslyckades');
+      }
+      const alt = (file.name || 'bild').replace(/\.[^.]+$/, '').replace(/[\[\]]/g, '') || 'bild';
+      const mdImg = `![${alt}](${data.markdown_path})`;
+      const idx = src.value.indexOf(placeholder);
+      if (idx !== -1) {
+        src.setRangeText(mdImg, idx, idx + placeholder.length);
+        src.selectionStart = src.selectionEnd = idx + mdImg.length;
+      }
+      pasteStatus.textContent = `✓ Sparad i ${data.markdown_path}`;
+      renderPreviewNow();
+    } catch (err) {
+      const idx = src.value.indexOf(placeholder);
+      if (idx !== -1) src.setRangeText('', idx, idx + placeholder.length);
+      pasteStatus.textContent = 'Fel: ' + (err.message || err);
+    }
+  }
+
+  src.addEventListener('paste', function(e) {
+    const items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        e.preventDefault();
+        uploadAndInsertImage(item.getAsFile());
+        return;
+      }
+    }
+  });
+
+  src.addEventListener('dragover', function(e) {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      src.classList.add('img-drop-over');
+    }
+  });
+  src.addEventListener('dragleave', function() { src.classList.remove('img-drop-over'); });
+  src.addEventListener('drop', function(e) {
+    src.classList.remove('img-drop-over');
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (!files || !files.length) return;
+    const imgFile = Array.from(files).find(f => f.type.startsWith('image/'));
+    if (imgFile) {
+      e.preventDefault();
+      uploadAndInsertImage(imgFile);
+    }
+  });
+
+  document.getElementById('md-img-picker').addEventListener('change', function(e) {
+    if (e.target.files && e.target.files[0]) {
+      uploadAndInsertImage(e.target.files[0]);
+      e.target.value = '';
+    }
+  });
 
   // Wrap selection (or insert placeholder) with before/after markers
   function wrapMd(before, after, placeholder) {

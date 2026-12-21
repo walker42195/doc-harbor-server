@@ -1,7 +1,9 @@
 import os
+import posixpath
 import re
 import logging
 import shutil
+from urllib.parse import quote, unquote
 import markdown
 import bleach
 from markupsafe import Markup
@@ -12,7 +14,10 @@ from pathlib import Path
 from datetime import datetime
 from flask import request, abort, url_for
 
-from config import ROOT, DB_PATH, MAX_VERSIONS, TEXT_EXTENSIONS, IMAGE_EXTENSIONS
+from config import (
+    ROOT, DB_PATH, MAX_VERSIONS, TEXT_EXTENSIONS, IMAGE_EXTENSIONS,
+    PDF_EXTENSIONS, VIDEO_EXTENSIONS, AUDIO_EXTENSIONS,
+)
 
 
 # ── Formatting helpers ───────────────────────────────────────────────────────
@@ -29,29 +34,73 @@ def fmt_time(ts):
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
 
 
+def _filter_input_attr(tag, name, value):
+    if name == "type":
+        return value == "checkbox"
+    if name in ("checked", "disabled"):
+        return True
+    if name == "class":
+        return value == "md-task-cb"
+    return False
+
+
 def sanitize_html(html_content):
     allowed_tags = [
         "h1", "h2", "h3", "h4", "h5", "h6",
         "p", "br", "hr", "pre", "code", "blockquote",
-        "ul", "ol", "li",
+        "ul", "ol", "li", "input",
         "table", "thead", "tbody", "tr", "th", "td",
         "a", "img", "span", "div", "em", "strong", "i", "b", "del", "ins",
     ]
     allowed_attrs = {
         "a": ["href", "title", "target"],
         "img": ["src", "alt", "title", "width", "height"],
+        "input": _filter_input_attr,
         "th": ["style", "align"],
         "td": ["style", "align"],
         "code": ["class"],
         "pre": ["class"],
         "div": ["class"],
         "span": ["class"],
+        "li": ["class"],
     }
     return bleach.clean(html_content, tags=allowed_tags, attributes=allowed_attrs, strip=True)
 
 
-def _markdown_render(text):
+_TASK_LI_RE = re.compile(r"<li>(\s*(?:<p>)?)\[([ xX])\]\s+")
+_IMG_SRC_RE = re.compile(r'(<img\b[^>]*?\bsrc=")([^"]+)(")', re.IGNORECASE)
+
+
+def _rewrite_relative_md_images(html: str, base_rel: str, image_url_prefix: str) -> str:
+    """Skriver om relativa bildlänkar i renderad Markdown (t.ex. assets/bild.png) till server-URL."""
+    base_dir = posixpath.dirname(base_rel.strip("/"))
+
+    def _repl(match):
+        prefix, src, suffix = match.group(1), match.group(2), match.group(3)
+        raw = src.strip()
+        if not raw or raw.startswith(("http://", "https://", "/", "data:", "//", "#")):
+            return match.group(0)
+        decoded = unquote(raw.split("?", 1)[0].split("#", 1)[0])
+        joined = posixpath.normpath(posixpath.join(base_dir, decoded)) if base_dir else posixpath.normpath(decoded)
+        if joined.startswith("..") or joined == ".":
+            return match.group(0)
+        return f'{prefix}{image_url_prefix}{quote(joined, safe="/")}{suffix}'
+
+    return _IMG_SRC_RE.sub(_repl, html)
+
+
+def _markdown_render(text, base_rel: str | None = None, image_url_prefix: str = "/image/"):
     html = markdown.markdown(text, extensions=["fenced_code", "tables", "toc", "nl2br"])
+
+    def _task_repl(m):
+        inner = m.group(1)
+        checked = m.group(2).lower() == "x"
+        cb = '<input type="checkbox" checked disabled class="md-task-cb"> ' if checked else '<input type="checkbox" disabled class="md-task-cb"> '
+        return f'<li class="md-task-item">{inner}{cb}'
+
+    html = _TASK_LI_RE.sub(_task_repl, html)
+    if base_rel is not None:
+        html = _rewrite_relative_md_images(html, base_rel, image_url_prefix)
     return Markup(sanitize_html(html))
 
 
@@ -327,6 +376,24 @@ def render_file(path: Path, rel: str):
             sort_by=sort_by, order=order,
         )
 
+    if suffix in PDF_EXTENSIONS:
+        return render_template(
+            "file.html", rel=rel, crumbs=crumbs, up=up,
+            content_type="pdf", is_editable=False, version_count=version_count,
+        )
+
+    if suffix in VIDEO_EXTENSIONS:
+        return render_template(
+            "file.html", rel=rel, crumbs=crumbs, up=up,
+            content_type="video", is_editable=False, version_count=version_count,
+        )
+
+    if suffix in AUDIO_EXTENSIONS:
+        return render_template(
+            "file.html", rel=rel, crumbs=crumbs, up=up,
+            content_type="audio", is_editable=False, version_count=version_count,
+        )
+
     if suffix in TEXT_EXTENSIONS or suffix == "":
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -334,12 +401,12 @@ def render_file(path: Path, rel: str):
             abort(400)
 
         if suffix == ".md":
-            html = markdown.markdown(text, extensions=["fenced_code", "tables", "toc", "nl2br"])
-            sanitized = sanitize_html(html)
+            sanitized = str(_markdown_render(text, base_rel=rel))
             return render_template(
                 "file.html", rel=rel, crumbs=crumbs, up=up,
                 content_type="markdown", content=sanitized, is_editable=True,
                 version_count=version_count,
+                has_mermaid="language-mermaid" in sanitized,
             )
 
         if suffix == ".html":

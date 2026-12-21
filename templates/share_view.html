@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{ filename or (share.name if share else 'Delad fil') }} — doc-harbor</title>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}">
+  <script>
+    (function() {
+      if ((localStorage.getItem('theme') || 'light') === 'dark') {
+        document.documentElement.classList.add('dark');
+      }
+    })();
+  </script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #f6f8fa; --surface: #ffffff; --border: #d0d7de; --text: #1f2328;
+      --text-muted: #656d76; --accent: #0969da; --header-bg: #161b22; --header-fg: #e6edf3;
+      --hover-bg: #f0f6ff;
+    }
+    html.dark {
+      --bg: #0d1117; --surface: #161b22; --border: #30363d; --text: #c9d1d9;
+      --text-muted: #8b949e; --accent: #58a6ff; --header-bg: #161b22; --header-fg: #f0f6fc;
+      --hover-bg: #21262d;
+    }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; line-height: 1.5; }
+    header { background: var(--header-bg); padding: 0 1.25rem; min-height: 3rem; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+    .brand { display: flex; align-items: center; gap: 8px; color: #58a6ff; font-weight: 800; font-size: 0.95rem; text-decoration: none; }
+    .brand img { width: 22px; height: 22px; border-radius: 5px; }
+    .share-pill { font-size: 0.75rem; color: var(--header-fg); background: rgba(88,166,255,0.16); border: 1px solid rgba(88,166,255,0.35); border-radius: 999px; padding: 0.1rem 0.6rem; }
+    main { max-width: 1040px; width: 100%; margin: 0 auto; padding: 1.5rem; flex: 1; }
+    .btn { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.38rem 0.85rem; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.85rem; cursor: pointer; text-decoration: none; }
+    .btn:hover { background: var(--hover-bg); }
+    .btn-primary { background: #0969da; color: #fff; border-color: #0969da; }
+    .btn-primary:hover { background: #0550ae; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.75rem 2rem; }
+    .center-card { max-width: 440px; margin: 3.5rem auto; text-align: center; }
+    .center-card h2 { margin-bottom: 0.6rem; font-size: 1.2rem; }
+    .center-card p { color: var(--text-muted); font-size: 0.92rem; margin-bottom: 1rem; }
+    .center-card input[type=password] { width: 100%; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 0.95rem; margin-bottom: 0.75rem; }
+    .err { color: #cf222e; font-size: 0.85rem; margin-bottom: 0.75rem; }
+    .top-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+    .crumbs { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; font-size: 0.88rem; color: var(--text-muted); }
+    .crumbs a { color: var(--accent); text-decoration: none; }
+    .crumbs a:hover { text-decoration: underline; }
+    .dir-table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .dir-table th, .dir-table td { padding: 0.55rem 0.9rem; border-bottom: 1px solid var(--border); text-align: left; font-size: 0.9rem; }
+    .dir-table th { background: var(--bg); font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; }
+    .dir-table tr:last-child td { border-bottom: none; }
+    .dir-table tr:hover td { background: var(--hover-bg); }
+    .dir-table a { color: var(--accent); text-decoration: none; }
+    .dir-table a:hover { text-decoration: underline; }
+    .markdown-body h1 { font-size: 1.85rem; border-bottom: 1px solid var(--border); padding-bottom: 0.4rem; margin: 0 0 1rem; }
+    .markdown-body h2 { font-size: 1.35rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3rem; margin: 1.5rem 0 0.75rem; }
+    .markdown-body h3 { font-size: 1.1rem; margin: 1.25rem 0 0.5rem; }
+    .markdown-body p { margin: 0.75rem 0; }
+    .markdown-body ul, .markdown-body ol { margin: 0.75rem 0 0.75rem 1.6rem; }
+    .markdown-body li.md-task-item { list-style: none; margin-left: -1.35rem; }
+    .markdown-body input.md-task-cb { margin-right: 0.45rem; accent-color: var(--accent); }
+    .markdown-body img { max-width: 100%; border-radius: 4px; }
+    .markdown-body pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; overflow-x: auto; margin: 1rem 0; }
+    .markdown-body code { background: rgba(127,127,127,0.14); padding: 0.12rem 0.35rem; border-radius: 4px; font-family: ui-monospace, Consolas, monospace; font-size: 0.875em; }
+    .markdown-body pre code { background: none; padding: 0; }
+    .markdown-body table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+    .markdown-body th, .markdown-body td { border: 1px solid var(--border); padding: 0.45rem 0.75rem; }
+    .markdown-body th { background: var(--bg); }
+    .markdown-body blockquote { border-left: 4px solid var(--border); padding: 0.25rem 1rem; color: var(--text-muted); margin: 1rem 0; }
+    .dh-mermaid { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; margin: 1rem 0; overflow-x: auto; text-align: center; }
+    .dh-mermaid svg { max-width: 100%; height: auto; }
+    .md-copy-btn { position: absolute; top: 0.45rem; right: 0.45rem; font-size: 0.72rem; padding: 0.18rem 0.5rem; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); cursor: pointer; }
+    .code-body { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; font-family: ui-monospace, Consolas, monospace; font-size: 0.86rem; }
+    .code-body .source table { width: 100%; border-collapse: collapse; }
+    .code-body .source .linenos { background: var(--bg); color: var(--text-muted); border-right: 1px solid var(--border); padding: 0.65rem 0.75rem; text-align: right; user-select: none; width: 1%; }
+    .code-body .source .code { padding: 0.65rem 1rem; }
+    .code-body .source .code pre { margin: 0; }
+    .pdf-frame { display: block; width: 100%; height: calc(100vh - 12rem); min-height: 520px; border: 1px solid var(--border); border-radius: 8px; background: #525659; }
+    .media-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; text-align: center; }
+    .media-box img, .media-box video { max-width: 100%; max-height: 75vh; border-radius: 6px; }
+    .media-box audio { width: 100%; max-width: 520px; margin-top: 0.75rem; }
+    footer { padding: 0.7rem; text-align: center; font-size: 0.78rem; color: var(--text-muted); border-top: 1px solid var(--border); background: var(--surface); }
+    {% if pygments_css %}{{ pygments_css }}{% endif %}
+  </style>
+</head>
+<body>
+  <header>
+    <div style="display:flex;align-items:center;gap:0.75rem;">
+      <span class="brand">
+        <img src="{{ url_for('static', filename='favicon.png') }}" alt="">
+        doc-harbor
+      </span>
+      <span class="share-pill">Delad länk (skrivskyddad)</span>
+    </div>
+    <button type="button" class="btn" style="background:none;color:#c9d1d9;border-color:#30363d;" onclick="toggleShareTheme()">🌓 Tema</button>
+  </header>
+
+  <main>
+    {% if state == 'expired' %}
+      <div class="card center-card">
+        <h2>⏱ Delningslänken har gått ut</h2>
+        <p>Den här länken är inte längre giltig. Be personen som delade filen att skapa en ny länk.</p>
+      </div>
+    {% elif state == 'exhausted' %}
+      <div class="card center-card">
+        <h2>🔒 Visningsgränsen är nådd</h2>
+        <p>Den här delningslänken har nått sitt maximala antal visningar och kan inte längre öppnas.</p>
+      </div>
+    {% elif state == 'password' %}
+      <div class="card center-card">
+        <h2>🔒 Lösenord krävs</h2>
+        <p>Ange lösenordet för att öppna <strong>{{ share.name }}</strong>.</p>
+        {% if error %}<div class="err">{{ error }}</div>{% endif %}
+        <form method="POST" action="{{ url_for('share.public_unlock', token=share.token) }}">
+          <input type="hidden" name="next" value="{{ next_url }}">
+          <input type="password" name="password" placeholder="Lösenord" autofocus required>
+          <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;">Lås upp</button>
+        </form>
+      </div>
+    {% elif state == 'dir' %}
+      <div class="top-bar">
+        <div class="crumbs">
+          {% for name, href in crumbs %}
+            {% if not loop.first %}<span>/</span>{% endif %}
+            {% if not loop.last %}<a href="{{ href }}">{{ name }}</a>{% else %}<strong>{{ name }}</strong>{% endif %}
+          {% endfor %}
+        </div>
+        {% if up_url %}<a class="btn" href="{{ up_url }}">← Uppåt</a>{% endif %}
+      </div>
+      <table class="dir-table">
+        <thead>
+          <tr><th>Namn</th><th style="text-align:right;width:110px;">Storlek</th><th style="text-align:right;width:110px;">Åtgärd</th></tr>
+        </thead>
+        <tbody>
+          {% for e in entries %}
+          <tr>
+            <td><a href="{{ e.url }}">{{ '📁' if e.is_dir else '📄' }} {{ e.name }}</a></td>
+            <td style="text-align:right;color:var(--text-muted);">{{ e.size_fmt }}</td>
+            <td style="text-align:right;">
+              {% if e.download_url %}<a class="btn" style="padding:0.2rem 0.55rem;font-size:0.78rem;" href="{{ e.download_url }}">⬇ Ladda ner</a>{% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="3" style="text-align:center;color:var(--text-muted);padding:2rem;">Mappen är tom.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% elif state == 'file' %}
+      <div class="top-bar">
+        <div>
+          {% if crumbs %}
+          <div class="crumbs" style="margin-bottom:0.25rem;">
+            {% for name, href in crumbs %}
+              {% if not loop.first %}<span>/</span>{% endif %}
+              {% if not loop.last %}<a href="{{ href }}">{{ name }}</a>{% else %}<strong>{{ name }}</strong>{% endif %}
+            {% endfor %}
+          </div>
+          {% else %}
+          <strong>{{ filename }}</strong>
+          {% endif %}
+          <span style="font-size:0.8rem;color:var(--text-muted);margin-left:0.5rem;">{{ size_fmt }}</span>
+        </div>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <a class="btn btn-primary" href="{{ download_url }}">⬇ Ladda ner</a>
+          {% if up_url %}<a class="btn" href="{{ up_url }}">← Tillbaka</a>{% endif %}
+        </div>
+      </div>
+
+      {% if content_type == 'markdown' %}
+        <div class="card markdown-body" id="share-md-body">{{ content|safe }}</div>
+        {% if has_mermaid %}
+        <script src="{{ url_for('static', filename='vendor/mermaid/mermaid.min.js') }}?v={{ app_version }}"></script>
+        {% endif %}
+        <script src="{{ url_for('static', filename='md-render.js') }}?v={{ app_version }}"></script>
+        <script>DHMarkdown.enhance(document.getElementById('share-md-body'));</script>
+      {% elif content_type == 'image' %}
+        <div class="media-box"><img src="{{ media_url }}" alt="{{ filename }}"></div>
+      {% elif content_type == 'pdf' %}
+        <iframe class="pdf-frame" src="{{ media_url }}" title="{{ filename }}"></iframe>
+      {% elif content_type == 'video' %}
+        <div class="media-box"><video controls preload="metadata" src="{{ media_url }}"></video></div>
+      {% elif content_type == 'audio' %}
+        <div class="media-box">
+          <div style="font-weight:600;">🎵 {{ filename }}</div>
+          <audio controls preload="metadata" src="{{ media_url }}"></audio>
+        </div>
+      {% elif content_type == 'code' %}
+        <div class="code-body">{{ content|safe }}</div>
+      {% elif content_type == 'html' %}
+        <iframe class="pdf-frame" style="background:var(--surface);" src="{{ raw_url }}" sandbox="allow-same-origin"></iframe>
+      {% else %}
+        <div class="card center-card">
+          <h2>📄 {{ filename }}</h2>
+          <p>Förhandsgranskning stöds inte för den här filtypen ({{ size_fmt }}).</p>
+          <a class="btn btn-primary" href="{{ download_url }}">⬇ Ladda ner filen</a>
+        </div>
+      {% endif %}
+    {% endif %}
+  </main>
+
+  <footer>Delat via doc-harbor</footer>
+  <script>
+    function toggleShareTheme() {
+      const dark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('theme', dark ? 'dark' : 'light');
+      window.dispatchEvent(new CustomEvent('dh:themechange', { detail: { dark } }));
+    }
+  </script>
+</body>
+</html>

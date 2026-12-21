@@ -223,10 +223,14 @@
         {% if request.user_role == 'admin' %}
           <a href="/users" style="color: #58a6ff; text-decoration: none; font-weight: 500;">⚙️ Användare</a>
         {% endif %}
+        <a href="/home" style="color: #58a6ff; text-decoration: none; font-weight: 500;">🏠 Hem</a>
         <a href="/groups" style="color: #58a6ff; text-decoration: none; font-weight: 500;">👥 Grupper</a>
         <a href="/todo" style="color: #58a6ff; text-decoration: none; font-weight: 500;">📝 Todo</a>
         <a href="/kanban" style="color: #58a6ff; text-decoration: none; font-weight: 500;">📋 Kanban</a>
         <a href="/gantt" style="color: #58a6ff; text-decoration: none; font-weight: 500;">📅 Tidsschema</a>
+        {% if public_shares_enabled %}
+          <a href="/shares" style="color: #58a6ff; text-decoration: none; font-weight: 500;">🔗 Delningar</a>
+        {% endif %}
         <a href="/backup" style="color: #58a6ff; text-decoration: none; font-weight: 500;">💾 Backup</a>
         <a href="/logout" style="color: #8b949e; text-decoration: none; font-size: 0.8rem;">Logga ut</a>
       {% endif %}
@@ -255,6 +259,7 @@
     function toggleTheme() {
       const isDark = document.documentElement.classList.toggle('dark');
       localStorage.setItem('theme', isDark ? 'dark' : 'light');
+      window.dispatchEvent(new CustomEvent('dh:themechange', { detail: { dark: isDark } }));
     }
     function toggleHC() {
       const isHC = document.documentElement.classList.toggle('hc');

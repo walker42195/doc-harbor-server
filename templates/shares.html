@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}Delningslänkar — doc-harbor{% endblock %}
+
+{% block extra_css %}
+.shares-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem; }
+.shares-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
+.shares-table { width: 100%; border-collapse: collapse; }
+.shares-table th, .shares-table td { padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--border); font-size: 0.88rem; text-align: left; }
+.shares-table th { background: var(--bg); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+.shares-table tr:last-child td { border-bottom: none; }
+.badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600; border: 1px solid var(--border); background: var(--bg); }
+.badge-ok { color: #1a7f37; border-color: #1a7f37; background: rgba(26,127,55,0.1); }
+.badge-bad { color: #cf222e; border-color: #cf222e; background: rgba(207,34,46,0.1); }
+.empty-msg { padding: 2.5rem; text-align: center; color: var(--text-muted); }
+{% endblock %}
+
+{% block content %}
+<div class="shares-head">
+  <div>
+    <h1 style="font-size:1.35rem;margin-bottom:0.2rem;">🔗 Publika delningslänkar</h1>
+    <p style="font-size:0.86rem;color:var(--text-muted);">Hantera skrivskyddade länkar du skapat för filer och mappar.</p>
+  </div>
+  {% if request.user_role == 'admin' %}
+  <label style="font-size:0.85rem;display:flex;align-items:center;gap:0.4rem;cursor:pointer;">
+    <input type="checkbox" id="show-all-shares" onchange="loadAllShares()"> Visa alla användares delningar
+  </label>
+  {% endif %}
+</div>
+
+<div class="shares-table-wrap">
+  <table class="shares-table">
+    <thead>
+      <tr>
+        <th>Objekt</th>
+        <th>Etikett</th>
+        <th>Status</th>
+        <th>Visningar</th>
+        <th>Går ut</th>
+        {% if request.user_role == 'admin' %}<th>Skapad av</th>{% endif %}
+        <th style="text-align:right;">Åtgärder</th>
+      </tr>
+    </thead>
+    <tbody id="shares-tbody">
+      <tr><td colspan="7" class="empty-msg">Laddar...</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<script>
+const IS_ADMIN = {{ (request.user_role == 'admin') | tojson }};
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtTs(ts) {
+  if (!ts) return 'Ingen gräns';
+  return new Date(ts * 1000).toLocaleString('sv-SE', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+}
+
+async function copyUrl(url, btn) {
+  try { await navigator.clipboard.writeText(url); } catch (_) {}
+  const prev = btn.textContent;
+  btn.textContent = '✓ Kopierad';
+  setTimeout(() => btn.textContent = prev, 1500);
+}
+
+async function revokeShare(id) {
+  if (!confirm('Återkalla den här delningslänken?')) return;
+  await fetch('/api/shares/' + id, { method: 'DELETE' });
+  loadAllShares();
+}
+
+async function loadAllShares() {
+  const allCb = document.getElementById('show-all-shares');
+  const qs = (allCb && allCb.checked) ? '?all=1' : '';
+  const tbody = document.getElementById('shares-tbody');
+  try {
+    const res = await fetch('/api/shares' + qs);
+    const data = await res.json();
+    const shares = data.shares || [];
+    if (!shares.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="empty-msg">Inga delningslänkar skapade ännu. Öppna en fil eller högerklicka i en mapp och välj "Dela länk".</td></tr>';
+      return;
+    }
+    tbody.innerHTML = '';
+    shares.forEach(s => {
+      const tr = document.createElement('tr');
+      const status = s.expired
+        ? '<span class="badge badge-bad">Utgången</span>'
+        : (s.exhausted ? '<span class="badge badge-bad">Förbrukad</span>' : '<span class="badge badge-ok">Aktiv</span>');
+      const lock = s.has_password ? ' 🔒' : '';
+      const views = s.max_views ? `${s.view_count} / ${s.max_views}` : String(s.view_count);
+      const browseUrl = '/browse/' + s.rel.split('/').map(encodeURIComponent).join('/');
+      tr.innerHTML = `
+        <td><a href="${browseUrl}" style="color:var(--accent);text-decoration:none;font-weight:500;">${s.is_dir ? '📁' : '📄'} ${esc(s.name)}</a>${lock}<div style="font-size:0.74rem;color:var(--text-muted);">${esc(s.rel)}</div></td>
+        <td>${esc(s.label || '—')}</td>
+        <td>${status}</td>
+        <td>${esc(views)}</td>
+        <td>${esc(fmtTs(s.expires_at))}</td>
+        ${IS_ADMIN ? `<td>${esc(s.created_by)}</td>` : ''}
+        <td style="text-align:right;white-space:nowrap;">
+          <a class="btn" href="${esc(s.url)}" target="_blank" rel="noopener" style="font-size:0.78rem;padding:0.22rem 0.55rem;">Öppna</a>
+          <button type="button" class="btn" data-copy style="font-size:0.78rem;padding:0.22rem 0.55rem;">Kopiera</button>
+          <button type="button" class="btn" data-del style="font-size:0.78rem;padding:0.22rem 0.55rem;color:#cf222e;border-color:#cf222e;">Återkalla</button>
+        </td>
+      `;
+      tr.querySelector('[data-copy]').addEventListener('click', (e) => copyUrl(s.url, e.currentTarget));
+      tr.querySelector('[data-del]').addEventListener('click', () => revokeShare(s.id));
+      tbody.appendChild(tr);
+    });
+  } catch (e) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-msg">Kunde inte ladda delningar.</td></tr>';
+  }
+}
+
+loadAllShares();
+</script>
+{% endblock %}

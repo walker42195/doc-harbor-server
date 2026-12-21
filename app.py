@@ -2,7 +2,7 @@ import os
 import secrets
 from datetime import timedelta
 from flask import Flask, request as flask_request
-from config import APP_VERSION, registration_enabled
+from config import APP_VERSION, registration_enabled, public_shares_enabled
 from db import init_db
 
 
@@ -41,6 +41,7 @@ def create_app():
         return {
             "app_version": APP_VERSION,
             "registration_enabled": registration_enabled(),
+            "public_shares_enabled": public_shares_enabled(),
             "security_warnings": security_warnings,
             **update_check.status(),
         }
@@ -55,13 +56,19 @@ def create_app():
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         # Användarnas egna HTML- och SVG-filer visas utan att skript körs (sandbox utan
         # allow-scripts), så att en fil i en delad mapp inte kan agera som den som öppnar den.
-        if response.mimetype in ("text/html", "image/svg+xml") and flask_request.path.startswith(
-            ("/raw/", "/image/", "/api/file/")
-        ):
+        is_user_raw_path = flask_request.path.startswith(
+            ("/raw/", "/image/", "/media/", "/api/file/")
+        ) or (
+            flask_request.path.startswith("/s/")
+            and ("/raw" in flask_request.path or "/media" in flask_request.path)
+        )
+        if response.mimetype in ("text/html", "image/svg+xml") and is_user_raw_path:
             response.headers["Content-Security-Policy"] = (
                 "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; "
                 "script-src 'none'; object-src 'none'"
             )
+        if flask_request.path.startswith(("/media/", "/s/")) and response.mimetype == "application/pdf":
+            response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         return response
 
     @app.after_request
@@ -87,6 +94,8 @@ def create_app():
     from routes.kanban_routes import bp as kanban_bp
     from routes.backup_routes import bp as backup_bp
     from routes.gantt_routes import bp as gantt_bp
+    from routes.share_routes import bp as share_bp
+    from routes.dashboard_routes import bp as dashboard_bp
 
     app.register_blueprint(setup_bp)
     app.register_blueprint(auth_bp)
@@ -99,6 +108,8 @@ def create_app():
     app.register_blueprint(kanban_bp)
     app.register_blueprint(backup_bp)
     app.register_blueprint(gantt_bp)
+    app.register_blueprint(share_bp)
+    app.register_blueprint(dashboard_bp)
 
     from config import ROOT, DB_PATH
     from db import check_storage_writable

@@ -449,6 +449,62 @@ main {
   border-radius: 8px;
   padding: 0.75rem;
 }
+/* Rich card badges, filterbar & modal fields */
+.kanban-filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.85rem;
+  padding: 0.45rem 0.7rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.82rem;
+}
+.kanban-filterbar select, .kanban-filterbar button {
+  font-size: 0.8rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+.kanban-filterbar .filter-toggle.active {
+  background: rgba(207,34,46,0.14);
+  border-color: #cf222e;
+  color: #cf222e;
+  font-weight: 600;
+}
+.card-labels { display: flex; flex-wrap: wrap; gap: 0.28rem; margin-bottom: 0.35rem; }
+.card-label-chip {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  font-size: 0.7rem; font-weight: 600; color: #fff;
+  padding: 0.08rem 0.45rem; border-radius: 999px; line-height: 1.4;
+}
+.card-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin-top: 0.45rem; font-size: 0.74rem; }
+.card-chip {
+  display: inline-flex; align-items: center; gap: 0.2rem;
+  padding: 0.08rem 0.42rem; border-radius: 5px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text-muted);
+}
+.card-chip.overdue { color: #cf222e; border-color: #cf222e; background: rgba(207,34,46,0.1); font-weight: 600; }
+.card-chip.soon { color: #9a6700; border-color: #d29922; background: rgba(210,153,34,0.14); font-weight: 600; }
+.card-links { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; }
+.card-link-pill {
+  display: inline-flex; align-items: center; gap: 0.2rem;
+  font-size: 0.74rem; color: var(--accent); text-decoration: none;
+  background: var(--hover-bg); border: 1px solid var(--border); border-radius: 5px;
+  padding: 0.1rem 0.45rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.card-link-pill:hover { text-decoration: underline; }
+.modal-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+@media (max-width: 600px) { .modal-meta-grid { grid-template-columns: 1fr; } }
+.modal-chips-list { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.4rem; }
+.color-swatches { display: flex; gap: 0.3rem; align-items: center; }
+.color-swatch { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
+.color-swatch.selected { border-color: var(--text); transform: scale(1.1); }
+
 /* Smala skärmar: sidomenyn överst, verktygsknapparna radbryts */
 @media (max-width: 760px) {
   main { padding: 0.6rem !important; }
@@ -538,13 +594,27 @@ main {
         {% endif %}
       </div>
       
-      {% if request.user_role != 'read-only' %}
-      <div style="display:flex;gap:0.5rem;align-items:center;">
+      <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+        <button class="btn" id="pin-board-btn" onclick="togglePinBoard()" title="Fäst tavla på Hem">☆ Fäst</button>
+        {% if request.user_role != 'read-only' %}
         <button class="btn btn-primary" onclick="promptAddColumn()">+ Ny kolumn</button>
         <button class="btn" id="share-board-btn" onclick="moveActiveBoard()" style="display:none;">👥 Dela</button>
         <button class="btn" onclick="deleteActiveBoard()" style="color:#cf222e;border-color:rgba(207,34,46,0.2);">Ta bort tavla</button>
+        {% endif %}
       </div>
-      {% endif %}
+    </div>
+
+    <div class="kanban-filterbar" id="kanban-filterbar">
+      <span style="color:var(--text-muted);font-weight:600;">Filter:</span>
+      <select id="filter-label" onchange="renderBoard()">
+        <option value="">Alla etiketter</option>
+      </select>
+      <select id="filter-assignee" onchange="renderBoard()">
+        <option value="">Alla ansvariga</option>
+        <option value="__me__">Tilldelade mig</option>
+      </select>
+      <button type="button" id="filter-overdue" class="filter-toggle" onclick="toggleOverdueFilter()">⏰ Försenade</button>
+      <button type="button" id="filter-reset" style="display:none;" onclick="resetBoardFilters()">Rensa filter</button>
     </div>
 
     <!-- Kanban Board Columns Container -->
@@ -557,13 +627,51 @@ main {
 
 <!-- Modal: Card Editor -->
 <div id="card-modal" class="modal-backdrop" style="display:none;">
-  <div class="modal-box">
+  <div class="modal-box" style="max-width:680px;">
     <div class="modal-title" id="card-modal-title">Redigera kort</div>
-    <div style="display:flex;flex-direction:column;gap:0.85rem;flex:1;min-height:0;overflow-y:auto;">
-      <label style="font-size:0.9rem;font-weight:600;color:var(--text);">Titel</label>
-      <input type="text" id="modal-card-title" class="quick-add-input" style="font-size:1rem;padding:0.6rem;" placeholder="Kortets rubrik...">
-      <label style="font-size:0.9rem;font-weight:600;color:var(--text);">Beskrivning</label>
-      <textarea id="modal-card-desc" class="quick-add-input" rows="12" style="font-size:0.95rem;padding:0.75rem;resize:vertical;min-height:280px;height:40vh;flex-grow:1;line-height:1.5;" placeholder="Detaljerad beskrivning..."></textarea>
+    <div style="display:flex;flex-direction:column;gap:0.75rem;flex:1;min-height:0;overflow-y:auto;">
+      <div>
+        <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--text);margin-bottom:0.25rem;">Titel</label>
+        <input type="text" id="modal-card-title" class="quick-add-input" style="font-size:0.98rem;padding:0.55rem;" placeholder="Kortets rubrik...">
+      </div>
+
+      <div class="modal-meta-grid">
+        <div>
+          <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--text);margin-bottom:0.25rem;">Förfallodatum</label>
+          <input type="date" id="modal-card-due" class="quick-add-input" style="padding:0.45rem;">
+        </div>
+        <div>
+          <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--text);margin-bottom:0.25rem;">Ansvarig</label>
+          <select id="modal-card-assignee" class="quick-add-input" style="padding:0.45rem;">
+            <option value="">Ingen tilldelad</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--text);margin-bottom:0.25rem;">Etiketter</label>
+        <div id="modal-labels-list" class="modal-chips-list"></div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+          <input type="text" id="modal-label-name" class="quick-add-input" style="flex:1;min-width:140px;padding:0.4rem;" maxlength="40" placeholder="t.ex. Prioritet, Bug, Idé">
+          <div class="color-swatches" id="modal-label-colors"></div>
+          <button type="button" class="btn" onclick="addModalLabel()" style="padding:0.35rem 0.65rem;">+ Lägg till</button>
+        </div>
+      </div>
+
+      <div>
+        <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--text);margin-bottom:0.25rem;">Länkade dokument / tidsscheman</label>
+        <div id="modal-links-list" class="modal-chips-list"></div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+          <input type="text" id="modal-link-rel" class="quick-add-input" style="flex:2;min-width:180px;padding:0.4rem;" placeholder="Sökväg (t.ex. Users/.../rapport.md)">
+          <input type="text" id="modal-link-label" class="quick-add-input" style="flex:1;min-width:110px;padding:0.4rem;" placeholder="Etikett (valfritt)">
+          <button type="button" class="btn" onclick="addModalLink()" style="padding:0.35rem 0.65rem;">+ Länka</button>
+        </div>
+      </div>
+
+      <div>
+        <label style="display:block;font-size:0.84rem;font-weight:600;color:var(--text);margin-bottom:0.25rem;">Beskrivning</label>
+        <textarea id="modal-card-desc" class="quick-add-input" rows="7" style="font-size:0.92rem;padding:0.65rem;resize:vertical;min-height:140px;line-height:1.5;" placeholder="Detaljerad beskrivning..."></textarea>
+      </div>
     </div>
     <div class="modal-footer">
       <button class="btn" onclick="closeCardModal()">Avbryt</button>
@@ -581,6 +689,14 @@ main {
   let kanbanListing = { personal: [], groups: [] };
   let editingCardRef = null;
   let isReadOnly = {{ 'true' if request.user_role == 'read-only' else 'false' }};
+  const CURRENT_USER = {{ username | tojson }};
+  let groupMembers = [];
+  let filterOverdueOnly = false;
+  let modalLabels = [];
+  let modalLinks = [];
+  let selectedLabelColor = '#0969da';
+  const LABEL_PALETTE = ['#0969da', '#1a7f37', '#cf222e', '#d29922', '#8250df', '#bf3989', '#0e8a16', '#57606a'];
+  let isBoardPinned = false;
   let currentDragType = null; // 'card' or 'column'
   let draggedCardInfo = null; // { cardId, sourceColId }
   let draggedColId = null; // column id
@@ -771,7 +887,113 @@ main {
     renderKanbanSidebar();
     document.getElementById('board-title-display').textContent = name;
     updateBoardHeader();
+    loadGroupMembersForBoard(activeGroup);
+    refreshPinBoardState();
     await loadBoard(name, activeGroup);
+  }
+
+  async function loadGroupMembersForBoard(groupId) {
+    if (!groupId) {
+      groupMembers = [CURRENT_USER];
+      return;
+    }
+    try {
+      const res = await fetch('/api/groups/' + encodeURIComponent(groupId) + '/members');
+      if (res.ok) {
+        const rows = await res.json();
+        groupMembers = rows.map(r => r.username);
+        if (!groupMembers.includes(CURRENT_USER)) groupMembers.unshift(CURRENT_USER);
+      } else {
+        groupMembers = [CURRENT_USER];
+      }
+    } catch (_) {
+      groupMembers = [CURRENT_USER];
+    }
+  }
+
+  function currentBoardPinRel() {
+    if (!activeBoardName) return '';
+    return activeGroup ? (activeGroup + '::' + activeBoardName) : activeBoardName;
+  }
+
+  async function refreshPinBoardState() {
+    const btn = document.getElementById('pin-board-btn');
+    if (!btn || !activeBoardName) return;
+    try {
+      const res = await fetch('/api/pins');
+      if (!res.ok) return;
+      const data = await res.json();
+      const target = currentBoardPinRel();
+      isBoardPinned = (data.pins || []).some(p => p.kind === 'kanban' && p.rel === target);
+      btn.textContent = isBoardPinned ? '⭐ Fäst' : '☆ Fäst';
+    } catch (_) {}
+  }
+
+  async function togglePinBoard() {
+    if (!activeBoardName) return;
+    const rel = currentBoardPinRel();
+    if (isBoardPinned) {
+      await fetch('/api/pins', { method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ rel, kind: 'kanban' }) });
+    } else {
+      await fetch('/api/pins', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ rel, kind: 'kanban', label: activeBoardName }) });
+    }
+    refreshPinBoardState();
+  }
+
+  function toggleOverdueFilter() {
+    filterOverdueOnly = !filterOverdueOnly;
+    document.getElementById('filter-overdue').classList.toggle('active', filterOverdueOnly);
+    renderBoard();
+  }
+
+  function resetBoardFilters() {
+    document.getElementById('filter-label').value = '';
+    document.getElementById('filter-assignee').value = '';
+    filterOverdueOnly = false;
+    document.getElementById('filter-overdue').classList.remove('active');
+    renderBoard();
+  }
+
+  function updateFilterOptions() {
+    const lblSel = document.getElementById('filter-label');
+    const asgSel = document.getElementById('filter-assignee');
+    if (!lblSel || !asgSel) return;
+    const curLbl = lblSel.value;
+    const curAsg = asgSel.value;
+    const labels = new Set();
+    const assignees = new Set();
+    (boardData.columns || []).forEach(c => (c.cards || []).forEach(card => {
+      (card.labels || []).forEach(l => { if (l && l.name) labels.add(l.name); });
+      if (card.assignee) assignees.add(card.assignee);
+    }));
+    lblSel.innerHTML = '<option value="">Alla etiketter</option>';
+    [...labels].sort().forEach(name => {
+      const o = document.createElement('option');
+      o.value = name; o.textContent = name;
+      lblSel.appendChild(o);
+    });
+    if ([...labels].includes(curLbl)) lblSel.value = curLbl;
+
+    asgSel.innerHTML = '<option value="">Alla ansvariga</option><option value="__me__">Tilldelade mig</option>';
+    [...assignees].sort().forEach(u => {
+      const o = document.createElement('option');
+      o.value = u; o.textContent = u;
+      asgSel.appendChild(o);
+    });
+    if (curAsg === '__me__' || [...assignees].includes(curAsg)) asgSel.value = curAsg;
+  }
+
+  function cardMatchesFilters(card) {
+    const lbl = document.getElementById('filter-label')?.value || '';
+    const asg = document.getElementById('filter-assignee')?.value || '';
+    if (lbl && !(card.labels || []).some(l => l && l.name === lbl)) return false;
+    if (asg === '__me__' && (card.assignee || '').toLowerCase() !== CURRENT_USER.toLowerCase()) return false;
+    if (asg && asg !== '__me__' && card.assignee !== asg) return false;
+    if (filterOverdueOnly) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (!card.due || card.due >= today) return false;
+    }
+    return true;
   }
 
   async function loadBoard(name, group) {
@@ -913,6 +1135,14 @@ main {
     container.innerHTML = '';
 
     sanitizeBoardIds();
+    updateFilterOptions();
+    const hasFilter = Boolean(
+      (document.getElementById('filter-label')?.value || '') ||
+      (document.getElementById('filter-assignee')?.value || '') ||
+      filterOverdueOnly
+    );
+    const resetBtn = document.getElementById('filter-reset');
+    if (resetBtn) resetBtn.style.display = hasFilter ? '' : 'none';
 
     if (!isReadOnly) {
       setupColumnDropZone(container);
@@ -922,13 +1152,14 @@ main {
       const colEl = document.createElement('div');
       colEl.className = 'kanban-column';
       colEl.dataset.colId = col.id;
+      const visibleCards = (col.cards || []).filter(cardMatchesFilters);
 
       colEl.innerHTML = `
         <div class="column-header" ${!isReadOnly ? 'draggable="true"' : ''}>
           <div class="column-title">
             ${!isReadOnly ? '<span class="column-drag-handle" title="Dra för att flytta kolumn">⠿</span>' : ''}
             <span class="column-title-text" onclick="${!isReadOnly ? `renameColumn(${colIndex})` : ''}">${escapeHtml(col.title)}</span>
-            <span class="card-count-badge">${col.cards ? col.cards.length : 0}</span>
+            <span class="card-count-badge">${visibleCards.length}${hasFilter ? '/' + (col.cards ? col.cards.length : 0) : ''}</span>
           </div>
           ${!isReadOnly ? `
           <button class="sidebar-btn-icon danger" onclick="deleteColumn(${colIndex})" title="Ta bort kolumn" draggable="false">&times;</button>
@@ -947,7 +1178,7 @@ main {
       const cardsContainer = colEl.querySelector('.cards-container');
       setupDropZone(cardsContainer, col.id);
 
-      (col.cards || []).forEach((card, cardIndex) => {
+      visibleCards.forEach((card, cardIndex) => {
         const cardEl = createCardElement(card, col.id, cardIndex);
         cardsContainer.appendChild(cardEl);
       });
@@ -1134,9 +1365,39 @@ main {
     cardEl.dataset.cardId = card.id;
     cardEl.dataset.colId = colId;
 
+    const labelsHtml = (card.labels && card.labels.length)
+      ? `<div class="card-labels">${card.labels.map(l => {
+          const colHex = /^#[0-9a-fA-F]{6}$/.test(l.color || '') ? l.color : '#0969da';
+          return `<span class="card-label-chip" style="background:${colHex}">${escapeHtml(l.name)}</span>`;
+        }).join('')}</div>`
+      : '';
+
+    const today = new Date().toISOString().slice(0, 10);
+    const soon = new Date(Date.now() + 2 * 86400 * 1000).toISOString().slice(0, 10);
+    let dueHtml = '';
+    if (card.due) {
+      const cls = card.due < today ? 'overdue' : (card.due <= soon ? 'soon' : '');
+      dueHtml = `<span class="card-chip ${cls}" title="Förfallodatum">📅 ${escapeHtml(card.due)}</span>`;
+    }
+    const assigneeHtml = card.assignee
+      ? `<span class="card-chip" title="Ansvarig">👤 ${escapeHtml(card.assignee)}</span>`
+      : '';
+    const metaHtml = (dueHtml || assigneeHtml) ? `<div class="card-meta-row">${dueHtml}${assigneeHtml}</div>` : '';
+
+    const linksHtml = (card.links && card.links.length)
+      ? `<div class="card-links">${card.links.map(lk => {
+          const encoded = String(lk.rel || '').split('/').map(encodeURIComponent).join('/');
+          const lbl = lk.label || String(lk.rel || '').split('/').pop() || 'Fil';
+          return `<a class="card-link-pill" href="/browse/${encoded}" title="${escapeHtml(lk.rel)}" draggable="false">📎 ${escapeHtml(lbl)}</a>`;
+        }).join('')}</div>`
+      : '';
+
     cardEl.innerHTML = `
+      ${labelsHtml}
       <div class="card-title">${escapeHtml(card.title)}</div>
       ${card.description ? `<div class="card-description">${escapeHtml(card.description)}</div>` : ''}
+      ${metaHtml}
+      ${linksHtml}
       ${!isReadOnly ? `
       <div class="card-footer">
         <button class="card-action-btn" onclick="openEditCardModal('${colId}', '${card.id}')">✏️</button>
@@ -1403,25 +1664,125 @@ main {
     saveBoard();
   }
 
+  function initColorSwatches() {
+    const box = document.getElementById('modal-label-colors');
+    if (!box || box.childElementCount) return;
+    LABEL_PALETTE.forEach(hex => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'color-swatch' + (hex === selectedLabelColor ? ' selected' : '');
+      btn.style.background = hex;
+      btn.title = hex;
+      btn.onclick = () => {
+        selectedLabelColor = hex;
+        box.querySelectorAll('.color-swatch').forEach(b => b.classList.remove('selected'));
+        btn.classList.add('selected');
+      };
+      box.appendChild(btn);
+    });
+  }
+
+  function populateAssigneeSelect(currentVal) {
+    const sel = document.getElementById('modal-card-assignee');
+    sel.innerHTML = '<option value="">Ingen tilldelad</option>';
+    const list = groupMembers.length ? [...groupMembers] : [CURRENT_USER];
+    if (currentVal && !list.includes(currentVal)) list.push(currentVal);
+    list.forEach(u => {
+      const opt = document.createElement('option');
+      opt.value = u;
+      opt.textContent = u;
+      sel.appendChild(opt);
+    });
+    sel.value = currentVal || '';
+  }
+
+  function renderModalLabels() {
+    const box = document.getElementById('modal-labels-list');
+    box.innerHTML = '';
+    modalLabels.forEach((lb, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'card-label-chip';
+      chip.style.background = lb.color || '#0969da';
+      chip.innerHTML = `${escapeHtml(lb.name)} <button type="button" style="background:none;border:none;color:#fff;cursor:pointer;font-weight:700;padding:0 2px;" onclick="removeModalLabel(${idx})">&times;</button>`;
+      box.appendChild(chip);
+    });
+  }
+
+  function addModalLabel() {
+    const inp = document.getElementById('modal-label-name');
+    const name = inp.value.trim();
+    if (!name || modalLabels.length >= 10) return;
+    modalLabels.push({ name: name.slice(0, 40), color: selectedLabelColor });
+    inp.value = '';
+    renderModalLabels();
+  }
+
+  function removeModalLabel(idx) {
+    modalLabels.splice(idx, 1);
+    renderModalLabels();
+  }
+
+  function renderModalLinks() {
+    const box = document.getElementById('modal-links-list');
+    box.innerHTML = '';
+    modalLinks.forEach((lk, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'card-chip';
+      chip.innerHTML = `📎 ${escapeHtml(lk.label || lk.rel)} <button type="button" style="background:none;border:none;color:inherit;cursor:pointer;font-weight:700;" onclick="removeModalLink(${idx})">&times;</button>`;
+      box.appendChild(chip);
+    });
+  }
+
+  function addModalLink() {
+    const relInp = document.getElementById('modal-link-rel');
+    const lblInp = document.getElementById('modal-link-label');
+    const rel = relInp.value.trim().replace(/^\/+/, '');
+    if (!rel || rel.includes('..') || modalLinks.length >= 10) return;
+    const label = lblInp.value.trim() || rel.split('/').pop();
+    modalLinks.push({ rel, label });
+    relInp.value = '';
+    lblInp.value = '';
+    renderModalLinks();
+  }
+
+  function removeModalLink(idx) {
+    modalLinks.splice(idx, 1);
+    renderModalLinks();
+  }
+
   function openAddCardModal(colId) {
+    initColorSwatches();
     editingCardRef = { colId, cardId: null };
+    modalLabels = [];
+    modalLinks = [];
     document.getElementById('card-modal-title').textContent = 'Nytt kort';
     document.getElementById('modal-card-title').value = '';
     document.getElementById('modal-card-desc').value = '';
+    document.getElementById('modal-card-due').value = '';
+    populateAssigneeSelect('');
+    renderModalLabels();
+    renderModalLinks();
     document.getElementById('card-modal').style.display = 'flex';
     document.getElementById('modal-card-title').focus();
   }
 
   function openEditCardModal(colId, cardId) {
+    initColorSwatches();
     const col = boardData.columns.find(c => c.id === colId);
     if (!col) return;
     const card = col.cards.find(c => c.id === cardId);
     if (!card) return;
 
     editingCardRef = { colId, cardId };
+    modalLabels = (card.labels || []).map(l => ({ name: l.name, color: l.color || '#0969da' }));
+    modalLinks = (card.links || []).map(l => ({ rel: l.rel, label: l.label || '' }));
     document.getElementById('card-modal-title').textContent = 'Redigera kort';
     document.getElementById('modal-card-title').value = card.title;
     document.getElementById('modal-card-desc').value = card.description || '';
+    document.getElementById('modal-card-due').value = card.due || '';
+    populateAssigneeSelect(card.assignee || '');
+    renderModalLabels();
+    renderModalLinks();
     document.getElementById('card-modal').style.display = 'flex';
     document.getElementById('modal-card-title').focus();
   }
@@ -1435,6 +1796,8 @@ main {
     if (!editingCardRef) return;
     const title = document.getElementById('modal-card-title').value.trim();
     const desc = document.getElementById('modal-card-desc').value.trim();
+    const due = document.getElementById('modal-card-due').value.trim() || null;
+    const assignee = document.getElementById('modal-card-assignee').value.trim() || null;
 
     if (!title) {
       alert('Kortet måste ha en titel.');
@@ -1444,18 +1807,20 @@ main {
     const col = boardData.columns.find(c => c.id === editingCardRef.colId);
     if (!col) return;
 
+    const richFields = {
+      title,
+      description: desc,
+      due,
+      assignee,
+      labels: modalLabels.slice(),
+      links: modalLinks.slice(),
+    };
+
     if (editingCardRef.cardId) {
       const card = col.cards.find(c => c.id === editingCardRef.cardId);
-      if (card) {
-        card.title = title;
-        card.description = desc;
-      }
+      if (card) Object.assign(card, richFields);
     } else {
-      col.cards.push({
-        id: 'card_' + Date.now(),
-        title: title,
-        description: desc
-      });
+      col.cards.push(Object.assign({ id: 'card_' + Date.now() }, richFields));
     }
 
     closeCardModal();

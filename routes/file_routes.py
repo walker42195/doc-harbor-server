@@ -1,5 +1,8 @@
 import os
+import re
+import secrets
 import shutil
+from datetime import datetime
 from pathlib import Path
 from flask import (
     Blueprint, render_template, request, redirect,
@@ -11,7 +14,7 @@ from helpers import (
     _save_version, _list_versions, _versions_dir,
     render_file, ensure_user_default_structure,
 )
-from config import ROOT, IMAGE_EXTENSIONS
+from config import ROOT, IMAGE_EXTENSIONS, PASTE_IMAGE_MAX_BYTES
 
 bp = Blueprint("file", __name__)
 
@@ -148,6 +151,79 @@ def image_view(rel):
     if not path.is_file():
         abort(404)
     return send_file(path)
+
+
+@bp.route("/media/<path:rel>")
+@requires_auth
+def media_view(rel):
+    path = safe_path(rel)
+    if not path.is_file():
+        abort(404)
+    return send_file(path, conditional=True)
+
+
+_PASTE_IMAGE_MIMES = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+
+@bp.route("/api/paste-image", methods=["POST"])
+@requires_auth
+def api_paste_image():
+    if request.user_role == "read-only":
+        return jsonify({"error": "Behörighet saknas"}), 403
+    doc_rel = (request.form.get("doc_rel") or "").strip("/")
+    if not doc_rel:
+        return jsonify({"error": "doc_rel saknas"}), 400
+    doc_path = safe_path(doc_rel)
+    if not doc_path.parent.is_dir():
+        return jsonify({"error": "Mappen hittades inte"}), 404
+    img = request.files.get("image")
+    if not img:
+        return jsonify({"error": "Ingen bild mottogs"}), 400
+
+    ext = _PASTE_IMAGE_MIMES.get((img.mimetype or "").lower().split(";")[0].strip())
+    if not ext and img.filename:
+        cand = Path(img.filename).suffix.lower()
+        if cand in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+            ext = ".jpg" if cand == ".jpeg" else cand
+    if not ext:
+        return jsonify({"error": "Endast PNG, JPG, WebP och GIF stöds"}), 400
+
+    data = img.read(PASTE_IMAGE_MAX_BYTES + 1)
+    if not data:
+        return jsonify({"error": "Tom bildfil"}), 400
+    if len(data) > PASTE_IMAGE_MAX_BYTES:
+        return jsonify({"error": "Bilden är för stor (max 20 MB)"}), 413
+
+    stem = re.sub(r"[^a-zA-Z0-9_-]", "_", doc_path.stem)[:40] or "bild"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = f"{stem}_{stamp}_{secrets.token_hex(2)}{ext}"
+
+    assets_dir = (doc_path.parent / "assets").resolve()
+    try:
+        assets_dir.relative_to(ROOT.resolve())
+    except ValueError:
+        return jsonify({"error": "Ogiltig målmapp"}), 403
+    assets_dir.mkdir(parents=True, exist_ok=True)
+
+    dest = (assets_dir / fname).resolve()
+    try:
+        dest.relative_to(ROOT.resolve())
+    except ValueError:
+        return jsonify({"error": "Ogiltig filväg"}), 403
+    dest.write_bytes(data)
+
+    rel_saved = str(dest.relative_to(ROOT.resolve()))
+    return jsonify({
+        "success": True,
+        "rel": rel_saved,
+        "markdown_path": f"assets/{fname}",
+        "image_url": url_for("file.image_view", rel=rel_saved),
+    })
 
 
 @bp.route("/download/<path:rel>")

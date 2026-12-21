@@ -77,6 +77,36 @@ def init_db():
             attempts INTEGER NOT NULL DEFAULT 0
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS share_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token TEXT UNIQUE NOT NULL,
+            rel TEXT NOT NULL,
+            is_dir INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            expires_at REAL,
+            password_hash TEXT,
+            password_salt TEXT,
+            max_views INTEGER,
+            view_count INTEGER NOT NULL DEFAULT 0,
+            label TEXT DEFAULT ''
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_share_links_user ON share_links(created_by)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_share_links_rel ON share_links(rel)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS pinned_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            rel TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'file',
+            label TEXT DEFAULT '',
+            created_at REAL NOT NULL,
+            UNIQUE(username, rel, kind)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pinned_items_user ON pinned_items(username)")
     _add_column(conn, "users", "email", "TEXT")
     # 1 = inloggning kräver kod via e-post (styrs per konto av admin)
     _add_column(conn, "users", "mfa_email", "INTEGER NOT NULL DEFAULT 0")

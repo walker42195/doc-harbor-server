@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+{% block title %}Hem — doc-harbor{% endblock %}
+
+{% block extra_css %}
+.dash-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem; }
+.dash-head h1 { font-size: 1.45rem; font-weight: 700; }
+.dash-head p { font-size: 0.88rem; color: var(--text-muted); }
+.dash-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.15rem; }
+@media (max-width: 840px) { .dash-grid { grid-template-columns: 1fr; } }
+.dash-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.dash-card-head { display: flex; align-items: center; justify-content: space-between; padding: 0.7rem 1rem; background: var(--bg); border-bottom: 1px solid var(--border); font-weight: 600; font-size: 0.92rem; }
+.dash-card-body { padding: 0.5rem 0.75rem 0.85rem; flex: 1; }
+.dash-list { list-style: none; }
+.dash-item { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.48rem 0.45rem; border-bottom: 1px solid var(--border); font-size: 0.88rem; }
+.dash-item:last-child { border-bottom: none; }
+.dash-item-main { min-width: 0; flex: 1; }
+.dash-item-title { color: var(--accent); text-decoration: none; font-weight: 500; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-item-title:hover { text-decoration: underline; }
+.dash-item-sub { font-size: 0.76rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-empty { padding: 1.4rem 0.75rem; text-align: center; color: var(--text-muted); font-size: 0.86rem; }
+.dash-badge { display: inline-block; font-size: 0.72rem; font-weight: 600; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); white-space: nowrap; }
+.dash-badge.overdue { color: #cf222e; border-color: #cf222e; background: rgba(207,34,46,0.1); }
+.dash-badge.soon { color: #9a6700; border-color: #d29922; background: rgba(210,153,34,0.14); }
+.quick-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; padding-top: 0.4rem; }
+.quick-tile { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.75rem 0.9rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); text-decoration: none; transition: border-color 0.12s, background 0.12s; }
+.quick-tile:hover { border-color: var(--accent); background: var(--hover-bg); }
+.quick-tile strong { font-size: 0.9rem; }
+.quick-tile span { font-size: 0.76rem; color: var(--text-muted); }
+.unpin-btn { background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 0.9rem; padding: 0.15rem 0.35rem; border-radius: 4px; }
+.unpin-btn:hover { color: #cf222e; background: rgba(207,34,46,0.1); }
+{% endblock %}
+
+{% block content %}
+<div class="dash-head">
+  <div>
+    <h1>🏠 Välkommen, {{ request.username }}</h1>
+    <p>Dina fästa favoriter, senast ändrade filer och aktuella uppgifter på ett ställe.</p>
+  </div>
+  <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+    <a class="btn btn-primary" href="/">📁 Öppna filer</a>
+    <a class="btn" href="/kanban">📋 Kanban</a>
+    <a class="btn" href="/gantt">📅 Tidsscheman</a>
+  </div>
+</div>
+
+<div class="dash-grid">
+  <!-- 1. Fästa favoriter -->
+  <section class="dash-card">
+    <div class="dash-card-head">
+      <span>⭐ Fästa favoriter</span>
+      <span id="cnt-pins" class="dash-badge">0</span>
+    </div>
+    <div class="dash-card-body" id="box-pins"><div class="dash-empty">Laddar...</div></div>
+  </section>
+
+  <!-- 2. Senast ändrade filer -->
+  <section class="dash-card">
+    <div class="dash-card-head">
+      <span>🕒 Senast ändrade filer</span>
+      <a href="/" style="font-size:0.78rem;color:var(--accent);text-decoration:none;">Alla filer →</a>
+    </div>
+    <div class="dash-card-body" id="box-recent"><div class="dash-empty">Laddar...</div></div>
+  </section>
+
+  <!-- 3. Mina uppgifter & deadlines -->
+  <section class="dash-card">
+    <div class="dash-card-head">
+      <span>📋 Mina uppgifter &amp; deadlines</span>
+      <span id="cnt-tasks" class="dash-badge">0</span>
+    </div>
+    <div class="dash-card-body" id="box-tasks"><div class="dash-empty">Laddar...</div></div>
+  </section>
+
+  <!-- 4. Snabbgenvägar & delningar -->
+  <section class="dash-card">
+    <div class="dash-card-head">
+      <span>⚡ Snabbgenvägar</span>
+    </div>
+    <div class="dash-card-body">
+      <div class="quick-grid">
+        <a class="quick-tile" href="/">
+          <strong>📁 Mina filer</strong>
+          <span>Bläddra i dokument och mappar</span>
+        </a>
+        <a class="quick-tile" href="/todo">
+          <strong>📝 Att-göra</strong>
+          <span>Personliga och delade listor</span>
+        </a>
+        <a class="quick-tile" href="/kanban">
+          <strong>📋 Kanban-tavlor</strong>
+          <span>Kort, etiketter och deadlines</span>
+        </a>
+        <a class="quick-tile" href="/gantt">
+          <strong>📅 Tidsscheman</strong>
+          <span>Gantt-planer och milstolpar</span>
+        </a>
+        {% if public_shares_enabled %}
+        <a class="quick-tile" href="/shares">
+          <strong>🔗 Delningslänkar</strong>
+          <span id="shares-summary">Kontrollerar aktiva länkar...</span>
+        </a>
+        {% endif %}
+        <a class="quick-tile" href="/groups">
+          <strong>👥 Grupper</strong>
+          <span>Delade mappar och medlemmar</span>
+        </a>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtTs(ts) {
+  if (!ts) return '';
+  return new Date(ts * 1000).toLocaleString('sv-SE', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+}
+const KIND_ICON = { file: '📄', dir: '📁', kanban: '📋', todo: '📝', gantt: '📅' };
+
+async function unpin(id) {
+  await fetch('/api/pins', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+  loadDashboard();
+}
+
+async function loadDashboard() {
+  try {
+    const res = await fetch('/api/dashboard');
+    const data = await res.json();
+
+    // 1. Pins
+    const pins = data.pins || [];
+    document.getElementById('cnt-pins').textContent = String(pins.length);
+    const pinsBox = document.getElementById('box-pins');
+    if (!pins.length) {
+      pinsBox.innerHTML = '<div class="dash-empty">Inga fästa favoriter ännu. Klicka på <strong>☆ Fäst</strong> på en fil eller högerklicka i en mapp.</div>';
+    } else {
+      const ul = document.createElement('ul');
+      ul.className = 'dash-list';
+      pins.forEach(p => {
+        const li = document.createElement('li');
+        li.className = 'dash-item';
+        li.innerHTML = `
+          <div class="dash-item-main">
+            <a class="dash-item-title" href="${esc(p.url)}">${KIND_ICON[p.kind] || '⭐'} ${esc(p.label)}</a>
+            <div class="dash-item-sub">${esc(p.rel)}</div>
+          </div>
+          <button type="button" class="unpin-btn" title="Ta bort favorit">&times;</button>
+        `;
+        li.querySelector('.unpin-btn').addEventListener('click', () => unpin(p.id));
+        ul.appendChild(li);
+      });
+      pinsBox.innerHTML = '';
+      pinsBox.appendChild(ul);
+    }
+
+    // 2. Recent files
+    const recent = data.recent_files || [];
+    const recentBox = document.getElementById('box-recent');
+    if (!recent.length) {
+      recentBox.innerHTML = '<div class="dash-empty">Inga filer hittades ännu.</div>';
+    } else {
+      const ul = document.createElement('ul');
+      ul.className = 'dash-list';
+      recent.forEach(f => {
+        const li = document.createElement('li');
+        li.className = 'dash-item';
+        li.innerHTML = `
+          <div class="dash-item-main">
+            <a class="dash-item-title" href="${esc(f.url)}">📄 ${esc(f.name)}</a>
+            <div class="dash-item-sub">${esc(f.folder || '/')} · ${esc(f.size_fmt)}</div>
+          </div>
+          <span style="font-size:0.75rem;color:var(--text-muted);white-space:nowrap;">${esc(fmtTs(f.mtime))}</span>
+        `;
+        ul.appendChild(li);
+      });
+      recentBox.innerHTML = '';
+      recentBox.appendChild(ul);
+    }
+
+    // 3. Assigned tasks (Kanban + Gantt)
+    const tasks = [
+      ...(data.assigned_kanban || []),
+      ...(data.assigned_gantt || []),
+    ].sort((a, b) => {
+      if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
+      return (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99');
+    });
+    document.getElementById('cnt-tasks').textContent = String(tasks.length);
+    const tasksBox = document.getElementById('box-tasks');
+    if (!tasks.length) {
+      tasksBox.innerHTML = '<div class="dash-empty">Inga tilldelade uppgifter eller nära förestående deadlines.</div>';
+    } else {
+      const ul = document.createElement('ul');
+      ul.className = 'dash-list';
+      tasks.forEach(t => {
+        const li = document.createElement('li');
+        li.className = 'dash-item';
+        const icon = t.source === 'kanban' ? '📋' : '📅';
+        const sub = t.source === 'kanban'
+          ? `${t.board} (${t.group_name}) · ${t.column}`
+          : `${t.schedule} · ${t.percent}% klart`;
+        const badge = t.due
+          ? `<span class="dash-badge ${t.overdue ? 'overdue' : 'soon'}">${t.overdue ? 'Försenad ' : ''}${esc(t.due)}</span>`
+          : '';
+        li.innerHTML = `
+          <div class="dash-item-main">
+            <a class="dash-item-title" href="${esc(t.url)}">${icon} ${esc(t.title)}</a>
+            <div class="dash-item-sub">${esc(sub)}</div>
+          </div>
+          ${badge}
+        `;
+        ul.appendChild(li);
+      });
+      tasksBox.innerHTML = '';
+      tasksBox.appendChild(ul);
+    }
+
+    // 4. Shares count
+    const sharesEl = document.getElementById('shares-summary');
+    if (sharesEl) {
+      const n = data.active_shares_count || 0;
+      sharesEl.textContent = n === 1 ? '1 aktiv publik länk' : `${n} aktiva publika länkar`;
+    }
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+loadDashboard();
+</script>
+{% endblock %}

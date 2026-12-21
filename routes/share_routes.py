@@ -1,0 +1,474 @@
+"""Publika delningslänkar (/s/<token>) med utgångstid, lösenord och max_views.
+
+Länkarna är alltid skrivskyddade (read-only) och validerar strikt att begärda
+sökvägar stannar innanför den delade filen/mappen, aldrig exponerar dolda
+filer/mappar (.versions, .doc-harbor*) eller databasen.
+"""
+import posixpath
+import secrets
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote
+
+from flask import (
+    Blueprint, Response, abort, jsonify, redirect, render_template,
+    request, send_file, session, url_for,
+)
+from pygments import highlight
+from pygments.formatters import HtmlFormatter
+from pygments.lexers import TextLexer, get_lexer_for_filename
+
+from auth import (
+    _client_ip, _fails, _fails_lock, _recent, hash_password,
+    requires_auth, verify_password,
+)
+from config import (
+    AUDIO_EXTENSIONS, DB_PATH, IMAGE_EXTENSIONS, PDF_EXTENSIONS, ROOT,
+    TEXT_EXTENSIONS, VIDEO_EXTENSIONS, public_shares_enabled,
+)
+from db import get_db
+from helpers import _markdown_render, fmt_size, safe_path
+
+bp = Blueprint("share", __name__)
+
+SHARE_MAX_PW_FAILS = 15
+
+
+def _share_pw_blocked(token: str) -> bool:
+    now = time.monotonic()
+    with _fails_lock:
+        return (
+            _recent(("share", token), now) >= SHARE_MAX_PW_FAILS
+            or _recent(("share_ip", _client_ip()), now) >= 40
+        )
+
+
+def _record_share_pw_failure(token: str) -> None:
+    now = time.monotonic()
+    with _fails_lock:
+        _fails[("share", token)].append(now)
+        _fails[("share_ip", _client_ip())].append(now)
+
+
+def _serialize_share(row) -> dict:
+    now = time.time()
+    expires_at = row["expires_at"]
+    max_views = row["max_views"]
+    view_count = row["view_count"] or 0
+    expired = bool(expires_at is not None and expires_at <= now)
+    exhausted = bool(max_views is not None and view_count >= max_views)
+    base = request.url_root.rstrip("/")
+    return {
+        "id": row["id"],
+        "token": row["token"],
+        "url": f"{base}/s/{row['token']}",
+        "rel": row["rel"],
+        "name": row["rel"].rsplit("/", 1)[-1] if row["rel"] else "doc-harbor",
+        "is_dir": bool(row["is_dir"]),
+        "created_by": row["created_by"],
+        "created_at": row["created_at"],
+        "expires_at": expires_at,
+        "has_password": bool(row["password_hash"]),
+        "max_views": max_views,
+        "view_count": view_count,
+        "label": row["label"] or "",
+        "expired": expired,
+        "exhausted": exhausted,
+        "active": (not expired) and (not exhausted),
+    }
+
+
+def _check_enabled():
+    if not public_shares_enabled():
+        abort(404)
+
+
+# ── Hantering (inloggad) ─────────────────────────────────────────────────────
+
+@bp.route("/shares")
+@requires_auth
+def shares_page():
+    _check_enabled()
+    return render_template("shares.html")
+
+
+@bp.route("/api/shares", methods=["GET"])
+@requires_auth
+def api_list_shares():
+    if not public_shares_enabled():
+        return jsonify({"enabled": False, "shares": []})
+    rel_filter = (request.args.get("rel") or "").strip("/")
+    show_all = request.args.get("all") == "1" and request.user_role == "admin"
+
+    conn = get_db()
+    if show_all and rel_filter:
+        rows = conn.execute(
+            "SELECT * FROM share_links WHERE rel = ? ORDER BY created_at DESC",
+            (rel_filter,),
+        ).fetchall()
+    elif show_all:
+        rows = conn.execute(
+            "SELECT * FROM share_links ORDER BY created_at DESC"
+        ).fetchall()
+    elif rel_filter:
+        rows = conn.execute(
+            "SELECT * FROM share_links WHERE created_by = ? AND rel = ? ORDER BY created_at DESC",
+            (request.username, rel_filter),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM share_links WHERE created_by = ? ORDER BY created_at DESC",
+            (request.username,),
+        ).fetchall()
+    conn.close()
+    return jsonify({"enabled": True, "shares": [_serialize_share(r) for r in rows]})
+
+
+@bp.route("/api/shares", methods=["POST"])
+@requires_auth
+def api_create_share():
+    if not public_shares_enabled():
+        return jsonify({"error": "Publika delningslänkar är avstängda på servern."}), 403
+    if request.user_role == "read-only":
+        return jsonify({"error": "Behörighet saknas för att skapa delningslänkar."}), 403
+
+    data = request.get_json(silent=True) or {}
+    rel = str(data.get("rel") or "").strip("/")
+    if not rel:
+        return jsonify({"error": "Ange en fil eller mapp att dela."}), 400
+
+    target = safe_path(rel)
+    if not target.exists():
+        return jsonify({"error": "Filen eller mappen hittades inte."}), 404
+    canonical_rel = str(target.relative_to(ROOT.resolve()))
+
+    expires_at = None
+    expires_in_hours = data.get("expires_in_hours")
+    if expires_in_hours is not None and expires_in_hours != "":
+        try:
+            hours = float(expires_in_hours)
+            if hours <= 0 or hours > 24 * 365 * 5:
+                return jsonify({"error": "Ogiltig giltighetstid."}), 400
+            expires_at = time.time() + hours * 3600.0
+        except (TypeError, ValueError):
+            return jsonify({"error": "Ogiltig giltighetstid."}), 400
+
+    max_views = None
+    raw_max = data.get("max_views")
+    if raw_max is not None and raw_max != "":
+        try:
+            mv = int(raw_max)
+            if mv <= 0 or mv > 1000000:
+                return jsonify({"error": "Max antal visningar måste vara ett positivt heltal."}), 400
+            max_views = mv
+        except (TypeError, ValueError):
+            return jsonify({"error": "Ogiltigt max antal visningar."}), 400
+
+    password = str(data.get("password") or "")
+    pw_hash = pw_salt = None
+    if password:
+        if len(password) > 200:
+            return jsonify({"error": "Lösenordet är för långt."}), 400
+        pw_hash, pw_salt = hash_password(password)
+
+    label = str(data.get("label") or "").strip()[:200]
+    token = secrets.token_urlsafe(24)
+    now = time.time()
+
+    conn = get_db()
+    cur = conn.execute(
+        """INSERT INTO share_links
+           (token, rel, is_dir, created_by, created_at, expires_at, password_hash, password_salt, max_views, view_count, label)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+        (token, canonical_rel, 1 if target.is_dir() else 0, request.username, now,
+         expires_at, pw_hash, pw_salt, max_views, label),
+    )
+    share_id = cur.lastrowid
+    row = conn.execute("SELECT * FROM share_links WHERE id = ?", (share_id,)).fetchone()
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "share": _serialize_share(row)}), 201
+
+
+@bp.route("/api/shares/<int:share_id>", methods=["DELETE"])
+@requires_auth
+def api_delete_share(share_id: int):
+    conn = get_db()
+    row = conn.execute("SELECT id, created_by FROM share_links WHERE id = ?", (share_id,)).fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"error": "Delningslänken hittades inte."}), 404
+    if row["created_by"] != request.username and request.user_role != "admin":
+        conn.close()
+        return jsonify({"error": "Behörighet saknas."}), 403
+    conn.execute("DELETE FROM share_links WHERE id = ?", (share_id,))
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True})
+
+
+# ── Publika endpoints (/s/<token>) ───────────────────────────────────────────
+
+def _get_share_row(token: str):
+    _check_enabled()
+    conn = get_db()
+    row = conn.execute("SELECT * FROM share_links WHERE token = ?", (token,)).fetchone()
+    conn.close()
+    if not row:
+        abort(404)
+    return row
+
+
+def _resolve_shared_target(row, subpath: str = "") -> tuple[Path, Path, str]:
+    """Löser målfil/mapp strikt innanför den delade sökvägen utan dolda filer."""
+    root_resolved = ROOT.resolve()
+    shared_root = (ROOT / row["rel"]).resolve()
+    try:
+        inside_root = shared_root.relative_to(root_resolved)
+    except ValueError:
+        abort(404)
+    if any(part.startswith(".") for part in inside_root.parts) or shared_root == DB_PATH.resolve():
+        abort(404)
+    if not shared_root.exists():
+        abort(404)
+
+    clean_sub = subpath.strip("/")
+    if not clean_sub:
+        return shared_root, shared_root, ""
+
+    if not row["is_dir"]:
+        abort(404)
+
+    # Ingen path traversal eller dolda segment i undervägen
+    parts = [p for p in clean_sub.split("/") if p]
+    if any(p in (".", "..") or p.startswith(".") for p in parts):
+        abort(403)
+    target = (shared_root / "/".join(parts)).resolve()
+    try:
+        rel_inside = target.relative_to(shared_root)
+        target.relative_to(root_resolved)
+    except ValueError:
+        abort(403)
+    if any(p.startswith(".") for p in rel_inside.parts) or target == DB_PATH.resolve():
+        abort(403)
+    if not target.exists():
+        abort(404)
+    return shared_root, target, str(rel_inside).replace("\\", "/")
+
+
+def _is_unlocked(row) -> bool:
+    if not row["password_hash"]:
+        return True
+    return session.get(f"share_auth:{row['id']}") == row["password_hash"][:16]
+
+
+def _check_share_active(row, allow_seen_media: bool = False):
+    now = time.time()
+    if row["expires_at"] is not None and row["expires_at"] <= now:
+        return "expired"
+    if row["max_views"] is not None and (row["view_count"] or 0) >= row["max_views"]:
+        if allow_seen_media and session.get(f"share_media:{row['id']}"):
+            return None
+        return "exhausted"
+    return None
+
+
+def _increment_view(share_id: int):
+    conn = get_db()
+    conn.execute("UPDATE share_links SET view_count = view_count + 1 WHERE id = ?", (share_id,))
+    conn.commit()
+    conn.close()
+    session[f"share_media:{share_id}"] = True
+
+
+@bp.route("/s/<token>/unlock", methods=["POST"])
+def public_unlock(token: str):
+    row = _get_share_row(token)
+    reason = _check_share_active(row)
+    if reason:
+        return render_template("share_view.html", state=reason, share=_serialize_share(row)), 410
+
+    next_url = request.form.get("next") or url_for("share.public_view", token=token)
+    if not next_url.startswith(f"/s/{token}"):
+        next_url = url_for("share.public_view", token=token)
+
+    if _share_pw_blocked(token):
+        return render_template(
+            "share_view.html",
+            state="password",
+            share=_serialize_share(row),
+            next_url=next_url,
+            error="För många misslyckade försök. Vänta en stund och försök igen.",
+        ), 429
+
+    pw = request.form.get("password", "")
+    if row["password_hash"] and verify_password(pw, row["password_hash"], row["password_salt"]):
+        session[f"share_auth:{row['id']}"] = row["password_hash"][:16]
+        return redirect(next_url)
+
+    _record_share_pw_failure(token)
+    return render_template(
+        "share_view.html",
+        state="password",
+        share=_serialize_share(row),
+        next_url=next_url,
+        error="Felaktigt lösenord.",
+    ), 401
+
+
+@bp.route("/s/<token>", defaults={"subpath": ""})
+@bp.route("/s/<token>/b/<path:subpath>")
+def public_view(token: str, subpath: str):
+    row = _get_share_row(token)
+    share_info = _serialize_share(row)
+
+    reason = _check_share_active(row, allow_seen_media=False)
+    if reason:
+        return render_template("share_view.html", state=reason, share=share_info), 410
+
+    if not _is_unlocked(row):
+        return render_template(
+            "share_view.html",
+            state="password",
+            share=share_info,
+            next_url=request.path,
+            error=None,
+        )
+
+    shared_root, target, rel_sub = _resolve_shared_target(row, subpath)
+    _increment_view(row["id"])
+    share_info["view_count"] += 1
+
+    # Brödsmulor inuti en delad mapp
+    crumbs = [(shared_root.name, url_for("share.public_view", token=token))]
+    if rel_sub:
+        parts = rel_sub.split("/")
+        for idx, part in enumerate(parts):
+            sub_joined = "/".join(parts[: idx + 1])
+            crumbs.append((part, url_for("share.public_view", token=token, subpath=sub_joined)))
+
+    if target.is_dir():
+        entries = []
+        for p in target.iterdir():
+            if p.name.startswith("."):
+                continue
+            try:
+                st = p.stat()
+                child_sub = posixpath.join(rel_sub, p.name) if rel_sub else p.name
+                entries.append({
+                    "name": p.name,
+                    "is_dir": p.is_dir(),
+                    "size": st.st_size if p.is_file() else None,
+                    "size_fmt": fmt_size(st.st_size) if p.is_file() else "—",
+                    "mtime": st.st_mtime,
+                    "sub": child_sub,
+                    "url": url_for("share.public_view", token=token, subpath=child_sub),
+                    "download_url": url_for("share.public_download", token=token, subpath=child_sub) if p.is_file() else None,
+                })
+            except OSError:
+                continue
+        entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+        up_url = None
+        if rel_sub:
+            parent_sub = rel_sub.rsplit("/", 1)[0] if "/" in rel_sub else ""
+            up_url = url_for("share.public_view", token=token, subpath=parent_sub) if parent_sub else url_for("share.public_view", token=token)
+        return render_template(
+            "share_view.html",
+            state="dir",
+            share=share_info,
+            crumbs=crumbs,
+            entries=entries,
+            up_url=up_url,
+            filename=target.name,
+        )
+
+    # Enskild fil
+    suffix = target.suffix.lower()
+    media_url = url_for("share.public_media", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_media", token=token)
+    download_url = url_for("share.public_download", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_download", token=token)
+    up_url = None
+    if row["is_dir"]:
+        parent_sub = rel_sub.rsplit("/", 1)[0] if "/" in rel_sub else ""
+        up_url = url_for("share.public_view", token=token, subpath=parent_sub) if parent_sub else url_for("share.public_view", token=token)
+
+    common = dict(
+        state="file",
+        share=share_info,
+        crumbs=crumbs if row["is_dir"] else [],
+        filename=target.name,
+        size_fmt=fmt_size(target.stat().st_size),
+        media_url=media_url,
+        download_url=download_url,
+        up_url=up_url,
+        has_mermaid=False,
+    )
+
+    if suffix in IMAGE_EXTENSIONS:
+        return render_template("share_view.html", content_type="image", **common)
+    if suffix in PDF_EXTENSIONS:
+        return render_template("share_view.html", content_type="pdf", **common)
+    if suffix in VIDEO_EXTENSIONS:
+        return render_template("share_view.html", content_type="video", **common)
+    if suffix in AUDIO_EXTENSIONS:
+        return render_template("share_view.html", content_type="audio", **common)
+
+    if suffix in TEXT_EXTENSIONS or suffix == "":
+        text = target.read_text(encoding="utf-8", errors="replace")
+        if suffix == ".md":
+            img_prefix = f"/s/{quote(token, safe='')}/media/" if row["is_dir"] else None
+            rendered = str(_markdown_render(text, base_rel=rel_sub if img_prefix else None, image_url_prefix=img_prefix or "/image/"))
+            common["has_mermaid"] = "language-mermaid" in rendered
+            return render_template("share_view.html", content_type="markdown", content=rendered, **common)
+        if suffix == ".html":
+            raw_url = url_for("share.public_raw", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_raw", token=token)
+            return render_template("share_view.html", content_type="html", raw_url=raw_url, **common)
+        try:
+            lexer = get_lexer_for_filename(target.name)
+        except Exception:
+            lexer = TextLexer()
+        formatter = HtmlFormatter(linenos=True, cssclass="source")
+        highlighted = highlight(text, lexer, formatter)
+        pygments_css = HtmlFormatter(style="friendly").get_style_defs(".source")
+        return render_template("share_view.html", content_type="code", content=highlighted, pygments_css=pygments_css, **common)
+
+    return render_template("share_view.html", content_type="binary", **common)
+
+
+def _serve_public_file(token: str, subpath: str, as_attachment: bool = False):
+    row = _get_share_row(token)
+    if _check_share_active(row, allow_seen_media=True):
+        abort(410)
+    if not _is_unlocked(row):
+        abort(403)
+    _, target, _ = _resolve_shared_target(row, subpath)
+    if not target.is_file():
+        abort(404)
+    return send_file(target, as_attachment=as_attachment, download_name=target.name, conditional=True)
+
+
+@bp.route("/s/<token>/media", defaults={"subpath": ""})
+@bp.route("/s/<token>/media/<path:subpath>")
+def public_media(token: str, subpath: str):
+    return _serve_public_file(token, subpath, as_attachment=False)
+
+
+@bp.route("/s/<token>/download", defaults={"subpath": ""})
+@bp.route("/s/<token>/download/<path:subpath>")
+def public_download(token: str, subpath: str):
+    return _serve_public_file(token, subpath, as_attachment=True)
+
+
+@bp.route("/s/<token>/raw", defaults={"subpath": ""})
+@bp.route("/s/<token>/raw/<path:subpath>")
+def public_raw(token: str, subpath: str):
+    row = _get_share_row(token)
+    if _check_share_active(row, allow_seen_media=True):
+        abort(410)
+    if not _is_unlocked(row):
+        abort(403)
+    _, target, _ = _resolve_shared_target(row, subpath)
+    if not target.is_file() or target.suffix.lower() != ".html":
+        abort(404)
+    content = target.read_text(encoding="utf-8", errors="replace")
+    return Response(content, mimetype="text/html")

@@ -76,6 +76,7 @@ Admin-kontot skapas utan e-post. Tills du har lagt till en e-postadress, slagit 
 | `SECRET_KEY` | – | **Krävs.** Hemlig nyckel för inloggningen (`openssl rand -hex 32`). |
 | `ADMIN_PASSWORD` | tom | Lämna tom. Om den är satt skapas admin med det lösenordet. När värdet **ändras** återställs admin-lösenordet och kodkravet för admin stängs av – vägen in om du har låst ute dig. |
 | `REGISTRATION_ENABLED` | `false` | Låt vem som helst skapa ett konto via e-postverifiering på `/register`. |
+| `PUBLIC_SHARES_ENABLED` | `true` | Tillåt tidsbegränsade/lösenordsskyddade publika delningslänkar (`/s/<token>`). |
 | `SMTP_HOST`, `SMTP_PORT` | `localhost`, `25` | E-postserver för inloggningskoder, registrering och gruppinbjudningar. |
 | `SESSION_COOKIE_SECURE` | `false` | Sätt till `true` när tjänsten nås via HTTPS. |
 | `DB_PATH` | `/projects/.doc-harbor.db` | Var databasen ligger i containern. |

@@ -64,14 +64,22 @@ def _send(email: str, items: list[dict]) -> None:
     from mailer import send_mail
     if len(items) == 1:
         it = items[0]
-        subject = f"Du har tilldelats '{it['task']}' — doc-harbor"
+        if it.get("kind") == "kanban":
+            subject = f"Du har tilldelats kortet '{it['task']}' — doc-harbor"
+        else:
+            subject = f"Du har tilldelats '{it['task']}' — doc-harbor"
     else:
         subject = f"Du har tilldelats {len(items)} uppgifter — doc-harbor"
     lines = ["Hej!", ""]
     for it in items:
-        when = it["start"] if it["start"] == it["finish"] else f"{it['start']}–{it['finish']}"
-        lines.append(f"{it['actor']} har tilldelat dig '{it['task']}' i '{it['schedule']}', {when}.")
-        lines.append(f"Öppna schemat: {it['link']}")
+        if it.get("kind") == "kanban":
+            due_part = f" (förfaller {it['due']})" if it.get("due") else ""
+            lines.append(f"{it['actor']} har tilldelat dig Kanban-kortet '{it['task']}' i tavlan '{it['schedule']}'{due_part}.")
+            lines.append(f"Öppna tavlan: {it['link']}")
+        else:
+            when = it["start"] if it["start"] == it["finish"] else f"{it['start']}–{it['finish']}"
+            lines.append(f"{it['actor']} har tilldelat dig '{it['task']}' i '{it['schedule']}', {when}.")
+            lines.append(f"Öppna schemat: {it['link']}")
         lines.append("")
     lines.append("Du kan stänga av de här mejlen under 📅 Tidsscheman i doc-harbor.")
     send_mail(email, subject, "\n".join(lines))

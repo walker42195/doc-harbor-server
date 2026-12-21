@@ -1,0 +1,237 @@
+/* Återanvändbar delningsmodal för file.html och directory.html */
+(function (global) {
+  'use strict';
+
+  let modalEl = null;
+  let currentRel = '';
+
+  function esc(str) {
+    return String(str || '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  function fmtDate(ts) {
+    if (!ts) return 'Ingen gräns';
+    const d = new Date(ts * 1000);
+    return d.toLocaleString('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function ensureModal() {
+    if (modalEl) return modalEl;
+    const style = document.createElement('style');
+    style.textContent = `
+      .dh-share-backdrop { position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:1200; display:none; align-items:center; justify-content:center; padding:1rem; }
+      .dh-share-box { background:var(--surface); border:1px solid var(--border); border-radius:10px; width:100%; max-width:520px; max-height:90vh; overflow-y:auto; padding:1.25rem 1.5rem; box-shadow:0 12px 40px rgba(0,0,0,0.28); color:var(--text); }
+      .dh-share-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:0.9rem; gap:0.5rem; }
+      .dh-share-head h3 { margin:0; font-size:1.05rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .dh-share-close { background:none; border:none; color:var(--text-muted); font-size:1.4rem; cursor:pointer; line-height:1; }
+      .dh-share-grid { display:grid; grid-template-columns:1fr 1fr; gap:0.65rem; margin-bottom:0.75rem; }
+      @media (max-width:520px) { .dh-share-grid { grid-template-columns:1fr; } }
+      .dh-share-field label { display:block; font-size:0.78rem; color:var(--text-muted); margin-bottom:0.25rem; }
+      .dh-share-field input, .dh-share-field select { width:100%; padding:0.45rem 0.6rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font-size:0.88rem; }
+      .dh-share-created { background:rgba(26,127,55,0.12); border:1px solid #1a7f37; border-radius:8px; padding:0.7rem 0.85rem; margin:0.75rem 0; display:none; }
+      .dh-share-url-row { display:flex; gap:0.4rem; margin-top:0.4rem; }
+      .dh-share-url-row input { flex:1; padding:0.4rem 0.55rem; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-size:0.82rem; font-family:monospace; }
+      .dh-share-list { margin-top:1rem; border-top:1px solid var(--border); padding-top:0.75rem; }
+      .dh-share-list h4 { font-size:0.8rem; text-transform:uppercase; letter-spacing:0.05em; color:var(--text-muted); margin:0 0 0.5rem; }
+      .dh-share-item { display:flex; align-items:center; justify-content:space-between; gap:0.5rem; padding:0.5rem 0.6rem; border:1px solid var(--border); border-radius:6px; margin-bottom:0.45rem; background:var(--bg); font-size:0.82rem; }
+      .dh-share-meta { min-width:0; flex:1; }
+      .dh-share-badges { display:flex; flex-wrap:wrap; gap:0.35rem; margin-top:0.2rem; font-size:0.74rem; color:var(--text-muted); }
+      .dh-share-badge { background:var(--surface); border:1px solid var(--border); border-radius:4px; padding:0.05rem 0.35rem; }
+      .dh-share-badge.inactive { color:#cf222e; border-color:#cf222e; }
+      .dh-share-btns { display:flex; gap:0.3rem; flex-shrink:0; }
+      .dh-share-err { color:#cf222e; font-size:0.82rem; margin-top:0.4rem; }
+    `;
+    document.head.appendChild(style);
+
+    modalEl = document.createElement('div');
+    modalEl.className = 'dh-share-backdrop';
+    modalEl.id = 'dh-share-modal';
+    modalEl.innerHTML = `
+      <div class="dh-share-box" role="dialog" aria-modal="true" aria-labelledby="dh-share-title">
+        <div class="dh-share-head">
+          <h3 id="dh-share-title">🔗 Dela publik länk</h3>
+          <button type="button" class="dh-share-close" id="dh-share-close" aria-label="Stäng">&times;</button>
+        </div>
+        <form id="dh-share-form">
+          <div class="dh-share-grid">
+            <div class="dh-share-field">
+              <label for="dh-share-exp">Giltighetstid</label>
+              <select id="dh-share-exp">
+                <option value="24">24 timmar</option>
+                <option value="168" selected>7 dagar</option>
+                <option value="720">30 dagar</option>
+                <option value="">Ingen gräns</option>
+              </select>
+            </div>
+            <div class="dh-share-field">
+              <label for="dh-share-max">Max visningar (valfritt)</label>
+              <input type="number" id="dh-share-max" min="1" placeholder="Obegränsat (t.ex. 1)">
+            </div>
+            <div class="dh-share-field">
+              <label for="dh-share-pw">Lösenord (valfritt)</label>
+              <input type="password" id="dh-share-pw" autocomplete="new-password" placeholder="Lämna tomt för öppen länk">
+            </div>
+            <div class="dh-share-field">
+              <label for="dh-share-label">Etikett / anteckning (valfritt)</label>
+              <input type="text" id="dh-share-label" maxlength="200" placeholder="t.ex. Till kund">
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
+            <a href="/shares" class="btn" style="margin-right:auto;font-size:0.8rem;">Alla delningar</a>
+            <button type="submit" class="btn btn-primary" id="dh-share-submit">Skapa delningslänk</button>
+          </div>
+          <div class="dh-share-err" id="dh-share-err"></div>
+        </form>
+
+        <div class="dh-share-created" id="dh-share-created">
+          <div style="font-size:0.82rem;font-weight:600;">✓ Delningslänk skapad (read-only):</div>
+          <div class="dh-share-url-row">
+            <input type="text" id="dh-share-new-url" readonly>
+            <button type="button" class="btn btn-primary" id="dh-share-copy-new">Kopiera</button>
+          </div>
+        </div>
+
+        <div class="dh-share-list">
+          <h4>Befintliga länkar för detta objekt</h4>
+          <div id="dh-share-items" style="font-size:0.84rem;color:var(--text-muted);">Laddar...</div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modalEl);
+
+    modalEl.addEventListener('click', (e) => {
+      if (e.target === modalEl) close();
+    });
+    document.getElementById('dh-share-close').addEventListener('click', close);
+    document.getElementById('dh-share-copy-new').addEventListener('click', () => {
+      const inp = document.getElementById('dh-share-new-url');
+      copyText(inp.value, document.getElementById('dh-share-copy-new'));
+    });
+    document.getElementById('dh-share-form').addEventListener('submit', createShare);
+    return modalEl;
+  }
+
+  async function copyText(text, btn) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = '✓ Kopierad';
+      setTimeout(() => { btn.textContent = prev; }, 1500);
+    }
+  }
+
+  async function loadShares() {
+    const listEl = document.getElementById('dh-share-items');
+    listEl.textContent = 'Laddar...';
+    try {
+      const res = await fetch('/api/shares?rel=' + encodeURIComponent(currentRel));
+      const data = await res.json();
+      const shares = data.shares || [];
+      if (!shares.length) {
+        listEl.textContent = 'Inga aktiva länkar ännu.';
+        return;
+      }
+      listEl.innerHTML = '';
+      shares.forEach(s => {
+        const item = document.createElement('div');
+        item.className = 'dh-share-item';
+        const statusBadge = s.expired
+          ? '<span class="dh-share-badge inactive">Utgången</span>'
+          : (s.exhausted ? '<span class="dh-share-badge inactive">Förbrukad</span>' : '<span class="dh-share-badge">Aktiv</span>');
+        const views = s.max_views ? `${s.view_count}/${s.max_views} visn.` : `${s.view_count} visn.`;
+        item.innerHTML = `
+          <div class="dh-share-meta">
+            <div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label || s.token.slice(0, 12) + '…')}</div>
+            <div class="dh-share-badges">
+              ${statusBadge}
+              <span class="dh-share-badge">⏱ ${esc(fmtDate(s.expires_at))}</span>
+              <span class="dh-share-badge">👁 ${esc(views)}</span>
+              ${s.has_password ? '<span class="dh-share-badge">🔒 Lösenord</span>' : ''}
+            </div>
+          </div>
+          <div class="dh-share-btns">
+            <button type="button" class="btn" data-copy>Kopiera</button>
+            <button type="button" class="btn" data-del style="color:#cf222e;border-color:#cf222e;">Återkalla</button>
+          </div>
+        `;
+        item.querySelector('[data-copy]').addEventListener('click', (e) => copyText(s.url, e.currentTarget));
+        item.querySelector('[data-del]').addEventListener('click', async () => {
+          if (!confirm('Återkalla den här delningslänken?')) return;
+          await fetch('/api/shares/' + s.id, { method: 'DELETE' });
+          loadShares();
+        });
+        listEl.appendChild(item);
+      });
+    } catch (e) {
+      listEl.textContent = 'Kunde inte hämta delningslänkar.';
+    }
+  }
+
+  async function createShare(e) {
+    e.preventDefault();
+    const errEl = document.getElementById('dh-share-err');
+    errEl.textContent = '';
+    const expVal = document.getElementById('dh-share-exp').value;
+    const maxVal = document.getElementById('dh-share-max').value.trim();
+    const pwVal = document.getElementById('dh-share-pw').value;
+    const labelVal = document.getElementById('dh-share-label').value.trim();
+
+    const payload = {
+      rel: currentRel,
+      expires_in_hours: expVal ? Number(expVal) : null,
+      max_views: maxVal ? Number(maxVal) : null,
+      password: pwVal || null,
+      label: labelVal,
+    };
+    try {
+      const res = await fetch('/api/shares', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || 'Kunde inte skapa delningslänk.';
+        return;
+      }
+      document.getElementById('dh-share-pw').value = '';
+      document.getElementById('dh-share-max').value = '';
+      document.getElementById('dh-share-label').value = '';
+      const createdBox = document.getElementById('dh-share-created');
+      const urlInput = document.getElementById('dh-share-new-url');
+      urlInput.value = data.share.url;
+      createdBox.style.display = 'block';
+      copyText(data.share.url, document.getElementById('dh-share-copy-new'));
+      loadShares();
+    } catch (err) {
+      errEl.textContent = 'Nätverksfel: ' + err.message;
+    }
+  }
+
+  function open(rel, displayName) {
+    ensureModal();
+    currentRel = String(rel || '').replace(/^\/+/, '');
+    document.getElementById('dh-share-title').textContent = '🔗 Dela: ' + (displayName || currentRel.split('/').pop() || currentRel);
+    document.getElementById('dh-share-err').textContent = '';
+    document.getElementById('dh-share-created').style.display = 'none';
+    modalEl.style.display = 'flex';
+    loadShares();
+  }
+
+  function close() {
+    if (modalEl) modalEl.style.display = 'none';
+  }
+
+  global.DHShareModal = { open, close };
+})(window);
