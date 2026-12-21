@@ -79,6 +79,12 @@
     .media-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; text-align: center; }
     .media-box img, .media-box video { max-width: 100%; max-height: 75vh; border-radius: 6px; }
     .media-box audio { width: 100%; max-width: 520px; margin-top: 0.75rem; }
+    .upload-box { background: var(--surface); border: 2px dashed var(--border); border-radius: 10px; padding: 1.15rem 1.25rem; margin-bottom: 1rem; text-align: center; transition: border-color 0.15s, background 0.15s; }
+    .upload-box.drag-over { border-color: var(--accent); background: var(--hover-bg); }
+    .upload-box p { font-size: 0.86rem; color: var(--text-muted); margin: 0.35rem 0 0.75rem; }
+    .upload-status { font-size: 0.84rem; margin-top: 0.6rem; min-height: 1.2em; }
+    .upload-status.ok { color: #1a7f37; font-weight: 600; }
+    .upload-status.err { color: #cf222e; }
     footer { padding: 0.7rem; text-align: center; font-size: 0.78rem; color: var(--text-muted); border-top: 1px solid var(--border); background: var(--surface); }
     {% if pygments_css %}{{ pygments_css }}{% endif %}
   </style>
@@ -90,7 +96,7 @@
         <img src="{{ url_for('static', filename='favicon.png') }}" alt="">
         doc-harbor
       </span>
-      <span class="share-pill">Delad länk (skrivskyddad)</span>
+      <span class="share-pill">{{ 'Delad mapp (uppladdning tillåten)' if share and share.allow_upload else 'Delad länk (skrivskyddad)' }}</span>
     </div>
     <button type="button" class="btn" style="background:none;color:#c9d1d9;border-color:#30363d;" onclick="toggleShareTheme()">🌓 Tema</button>
   </header>
@@ -132,11 +138,22 @@
         </div>
         {% if up_url %}<a class="btn" href="{{ up_url }}">← Uppåt</a>{% endif %}
       </div>
+      {% if share and share.allow_upload %}
+      <div class="upload-box" id="share-upload-zone">
+        <strong>📤 Ladda upp filer till den här mappen</strong>
+        <p>Släpp filer här eller välj från din enhet (max {{ max_upload_mb }} MB per fil).</p>
+        <form id="share-upload-form" method="POST" action="{{ upload_url }}" enctype="multipart/form-data">
+          <input type="file" id="share-upload-input" name="files" multiple style="display:none;">
+          <button type="button" class="btn btn-primary" id="share-upload-btn" onclick="document.getElementById('share-upload-input').click()">Välj filer att ladda upp</button>
+        </form>
+        <div class="upload-status" id="share-upload-status"></div>
+      </div>
+      {% endif %}
       <table class="dir-table">
         <thead>
           <tr><th>Namn</th><th style="text-align:right;width:110px;">Storlek</th><th style="text-align:right;width:110px;">Åtgärd</th></tr>
         </thead>
-        <tbody>
+        <tbody id="share-dir-tbody">
           {% for e in entries %}
           <tr>
             <td><a href="{{ e.url }}">{{ '📁' if e.is_dir else '📄' }} {{ e.name }}</a></td>
@@ -146,10 +163,77 @@
             </td>
           </tr>
           {% else %}
-          <tr><td colspan="3" style="text-align:center;color:var(--text-muted);padding:2rem;">Mappen är tom.</td></tr>
+          <tr id="share-empty-row"><td colspan="3" style="text-align:center;color:var(--text-muted);padding:2rem;">Mappen är tom.</td></tr>
           {% endfor %}
         </tbody>
       </table>
+      {% if share and share.allow_upload %}
+      <script>
+        (function() {
+          const zone = document.getElementById('share-upload-zone');
+          const input = document.getElementById('share-upload-input');
+          const btn = document.getElementById('share-upload-btn');
+          const statusEl = document.getElementById('share-upload-status');
+          const tbody = document.getElementById('share-dir-tbody');
+          const UPLOAD_URL = {{ upload_url | tojson }};
+
+          function esc(s) {
+            return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+          }
+
+          async function uploadFiles(fileList) {
+            if (!fileList || !fileList.length) return;
+            const fd = new FormData();
+            for (const f of fileList) fd.append('files', f);
+            statusEl.className = 'upload-status';
+            statusEl.textContent = `Laddar upp ${fileList.length} fil${fileList.length > 1 ? 'er' : ''}...`;
+            btn.disabled = true;
+            try {
+              const res = await fetch(UPLOAD_URL, {
+                method: 'POST',
+                headers: { 'X-Requested-With': 'fetch', 'Accept': 'application/json' },
+                body: fd,
+              });
+              const data = await res.json();
+              if (!res.ok || !data.success) {
+                throw new Error(data.error || 'Uppladdningen misslyckades.');
+              }
+              const emptyRow = document.getElementById('share-empty-row');
+              if (emptyRow) emptyRow.remove();
+              (data.uploaded || []).forEach(u => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                  <td><a href="${esc(u.url)}">📄 ${esc(u.name)}</a></td>
+                  <td style="text-align:right;color:var(--text-muted);">${esc(u.size_fmt)}</td>
+                  <td style="text-align:right;"><a class="btn" style="padding:0.2rem 0.55rem;font-size:0.78rem;" href="${esc(u.download_url)}">⬇ Ladda ner</a></td>
+                `;
+                tbody.appendChild(tr);
+              });
+              const n = (data.uploaded || []).length;
+              let msg = `✓ Laddade upp ${n} fil${n === 1 ? '' : 'er'}.`;
+              if (data.errors && data.errors.length) msg += ' Obs: ' + data.errors.join(' ');
+              statusEl.className = 'upload-status ok';
+              statusEl.textContent = msg;
+            } catch (err) {
+              statusEl.className = 'upload-status err';
+              statusEl.textContent = 'Fel: ' + (err.message || err);
+            } finally {
+              btn.disabled = false;
+              input.value = '';
+            }
+          }
+
+          input.addEventListener('change', () => uploadFiles(input.files));
+          zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('drag-over'); });
+          zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+          zone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            zone.classList.remove('drag-over');
+            if (e.dataTransfer && e.dataTransfer.files) uploadFiles(e.dataTransfer.files);
+          });
+        })();
+      </script>
+      {% endif %}
     {% elif state == 'file' %}
       <div class="top-bar">
         <div>

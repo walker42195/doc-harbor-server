@@ -89,10 +89,11 @@ async function loadAllShares() {
         ? '<span class="badge badge-bad">Utgången</span>'
         : (s.exhausted ? '<span class="badge badge-bad">Förbrukad</span>' : '<span class="badge badge-ok">Aktiv</span>');
       const lock = s.has_password ? ' 🔒' : '';
+      const upBadge = s.allow_upload ? ' <span class="badge">📤 Uppladdning</span>' : '';
       const views = s.max_views ? `${s.view_count} / ${s.max_views}` : String(s.view_count);
       const browseUrl = '/browse/' + s.rel.split('/').map(encodeURIComponent).join('/');
       tr.innerHTML = `
-        <td><a href="${browseUrl}" style="color:var(--accent);text-decoration:none;font-weight:500;">${s.is_dir ? '📁' : '📄'} ${esc(s.name)}</a>${lock}<div style="font-size:0.74rem;color:var(--text-muted);">${esc(s.rel)}</div></td>
+        <td><a href="${browseUrl}" style="color:var(--accent);text-decoration:none;font-weight:500;">${s.is_dir ? '📁' : '📄'} ${esc(s.name)}</a>${lock}${upBadge}<div style="font-size:0.74rem;color:var(--text-muted);">${esc(s.rel)}</div></td>
         <td>${esc(s.label || '—')}</td>
         <td>${status}</td>
         <td>${esc(views)}</td>

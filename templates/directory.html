@@ -598,6 +598,9 @@ main {
         <button class="btn btn-new" onclick="openModal('modal-file')">+ Ny fil</button>
         <button class="btn" onclick="openModal('modal-dir')">📁 Ny mapp</button>
         <button class="btn" onclick="newGanttHere()" title="Nytt tidsschema (Gantt) i den här mappen">📅 Nytt tidsschema</button>
+        {% if rel and public_shares_enabled %}
+        <button type="button" class="btn" id="btn-share-current-dir" title="Dela den här mappen via länk (med valfri uppladdning)">🔗 Dela mapp</button>
+        {% endif %}
         {% endif %}
       </div>
     </div>
@@ -1464,7 +1467,16 @@ if (ctxShare) {
     contextMenu.style.display = 'none';
     if (selectedRels.size === 1 && window.DHShareModal) {
       const rel = Array.from(selectedRels)[0];
-      DHShareModal.open(rel, rightClickedName || rel.split('/').pop());
+      DHShareModal.open(rel, rightClickedName || rel.split('/').pop(), rightClickedIsDir);
+    }
+  });
+}
+
+const btnShareCurDir = document.getElementById('btn-share-current-dir');
+if (btnShareCurDir) {
+  btnShareCurDir.addEventListener('click', function() {
+    if (window.DHShareModal && currentRel) {
+      DHShareModal.open(currentRel, currentRel.split('/').pop() || currentRel, true);
     }
   });
 }

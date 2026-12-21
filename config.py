@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 
 ROOT = Path(os.environ.get("PROJECTS_ROOT", "/projects")).resolve()
 DB_PATH = Path(os.environ.get("DB_PATH", "/projects/.doc-harbor.db")).resolve()
@@ -31,3 +31,14 @@ def registration_enabled() -> bool:
 def public_shares_enabled() -> bool:
     """Publika delningslänkar (/s/<token>). På som standard."""
     return os.environ.get("PUBLIC_SHARES_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+
+
+def public_upload_max_bytes() -> int:
+    """Maximal filstorlek (byte) per uppladdad fil via publik mappdelning. Standard: 100 MB."""
+    try:
+        mb = int(os.environ.get("PUBLIC_UPLOAD_MAX_MB", "100").strip())
+        if mb < 1:
+            mb = 1
+    except ValueError:
+        mb = 100
+    return mb * 1024 * 1024

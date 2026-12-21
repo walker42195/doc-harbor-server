@@ -6,6 +6,8 @@ filer/mappar (.versions, .doc-harbor*) eller databasen.
 """
 import hashlib
 import hmac
+import logging
+import os
 import posixpath
 import re
 import secrets
@@ -22,20 +24,25 @@ from pygments import highlight
 from pygments.formatters import HtmlFormatter
 from pygments.lexers import TextLexer, get_lexer_for_filename
 
+import search_index
 from auth import (
     _client_ip, _fails, _fails_lock, _recent, hash_password,
     requires_auth, verify_password,
 )
 from config import (
     AUDIO_EXTENSIONS, DB_PATH, IMAGE_EXTENSIONS, PDF_EXTENSIONS, ROOT,
-    TEXT_EXTENSIONS, VIDEO_EXTENSIONS, public_shares_enabled,
+    TEXT_EXTENSIONS, VIDEO_EXTENSIONS, public_shares_enabled, public_upload_max_bytes,
 )
 from db import get_db
 from helpers import _markdown_render, fmt_size, safe_path
 
 bp = Blueprint("share", __name__)
+log = logging.getLogger(__name__)
 
 SHARE_MAX_PW_FAILS = 15
+SHARE_MAX_UPLOADS_WINDOW = 60
+_EMAIL_RE = re.compile(r"^[^@\s\r\n]+@[^@\s\r\n]+\.[^@\s\r\n]+$")
+_BAD_FILENAME_CHARS = set('/\\<>:"|?*\x00')
 MEDIA_PASS_TTL = 300  # 5 minuter så bilder, PDF-visare och video-spolning hinner ladda på engångslänk
 _PREVIEW_BOT_RE = re.compile(
     r"(TelegramBot|WhatsApp|Slackbot|Discordbot|facebookexternalhit|Facebot|"
@@ -98,6 +105,54 @@ def _record_share_pw_failure(token: str) -> None:
         _fails[("share_ip", _client_ip())].append(now)
 
 
+def _share_upload_blocked(token: str) -> bool:
+    now = time.monotonic()
+    with _fails_lock:
+        return (
+            _recent(("share_up", token), now) >= SHARE_MAX_UPLOADS_WINDOW
+            or _recent(("share_up_ip", _client_ip()), now) >= SHARE_MAX_UPLOADS_WINDOW * 2
+        )
+
+
+def _record_share_upload(token: str) -> None:
+    now = time.monotonic()
+    with _fails_lock:
+        _fails[("share_up", token)].append(now)
+        _fails[("share_up_ip", _client_ip())].append(now)
+
+
+def _public_base_url() -> str:
+    return (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/") or request.url_root.rstrip("/")
+
+
+def _send_share_email(to_email: str, share_info: dict, sender: str) -> None:
+    from mailer import send_mail
+    kind_word = "mappen" if share_info["is_dir"] else "filen"
+    subject = f"{sender} delade {kind_word} '{share_info['name']}' med dig — doc-harbor"
+    lines = [
+        "Hej!",
+        "",
+        f"{sender} har delat {kind_word} '{share_info['name']}' med dig via doc-harbor.",
+        "",
+        f"Öppna delningen: {share_info['url']}",
+        "",
+    ]
+    if share_info.get("label"):
+        lines.append(f"Meddelande/etikett: {share_info['label']}")
+    if share_info.get("allow_upload"):
+        lines.append("Du kan även ladda upp egna filer direkt till den här mappen.")
+    if share_info.get("expires_at"):
+        exp_str = datetime.fromtimestamp(share_info["expires_at"]).strftime("%Y-%m-%d %H:%M")
+        lines.append(f"Länken är giltig till: {exp_str}")
+    if share_info.get("max_views"):
+        mv = share_info["max_views"]
+        lines.append("Obs: Detta är en engångslänk (kan bara öppnas 1 gång)." if mv == 1 else f"Max antal visningar: {mv}")
+    if share_info.get("has_password"):
+        lines.append("Länken är lösenordsskyddad — lösenordet skickas separat.")
+    lines.extend(["", "— doc-harbor"])
+    send_mail(to_email, subject, "\n".join(lines))
+
+
 def _serialize_share(row) -> dict:
     now = time.time()
     expires_at = row["expires_at"]
@@ -105,7 +160,8 @@ def _serialize_share(row) -> dict:
     view_count = row["view_count"] or 0
     expired = bool(expires_at is not None and expires_at <= now)
     exhausted = bool(max_views is not None and view_count >= max_views)
-    base = request.url_root.rstrip("/")
+    base = _public_base_url()
+    allow_upload = bool(row["allow_upload"]) if "allow_upload" in row.keys() else False
     return {
         "id": row["id"],
         "token": row["token"],
@@ -113,6 +169,7 @@ def _serialize_share(row) -> dict:
         "rel": row["rel"],
         "name": row["rel"].rsplit("/", 1)[-1] if row["rel"] else "doc-harbor",
         "is_dir": bool(row["is_dir"]),
+        "allow_upload": allow_upload and bool(row["is_dir"]),
         "created_by": row["created_by"],
         "created_at": row["created_at"],
         "expires_at": expires_at,
@@ -220,22 +277,47 @@ def api_create_share():
         pw_hash, pw_salt = hash_password(password)
 
     label = str(data.get("label") or "").strip()[:200]
+    allow_upload = bool(data.get("allow_upload")) and target.is_dir()
+
+    recipient_email = str(data.get("recipient_email") or "").strip()
+    if recipient_email:
+        if len(recipient_email) > 254 or not _EMAIL_RE.match(recipient_email):
+            return jsonify({"error": "Ogiltig e-postadress."}), 400
+
     token = secrets.token_urlsafe(24)
     now = time.time()
 
     conn = get_db()
     cur = conn.execute(
         """INSERT INTO share_links
-           (token, rel, is_dir, created_by, created_at, expires_at, password_hash, password_salt, max_views, view_count, label)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+           (token, rel, is_dir, created_by, created_at, expires_at, password_hash, password_salt, max_views, view_count, label, allow_upload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
         (token, canonical_rel, 1 if target.is_dir() else 0, request.username, now,
-         expires_at, pw_hash, pw_salt, max_views, label),
+         expires_at, pw_hash, pw_salt, max_views, label, 1 if allow_upload else 0),
     )
     share_id = cur.lastrowid
     row = conn.execute("SELECT * FROM share_links WHERE id = ?", (share_id,)).fetchone()
     conn.commit()
     conn.close()
-    return jsonify({"success": True, "share": _serialize_share(row)}), 201
+
+    share_info = _serialize_share(row)
+    email_sent = False
+    email_error = None
+    if recipient_email:
+        try:
+            _send_share_email(recipient_email, share_info, request.username)
+            email_sent = True
+        except Exception as e:
+            log.warning("Kunde inte skicka delningsmejl till %s: %s", recipient_email, e)
+            email_error = "Länken skapades, men mejlet kunde inte skickas via e-postservern."
+
+    return jsonify({
+        "success": True,
+        "share": share_info,
+        "email_sent": email_sent,
+        "email_to": recipient_email or None,
+        "email_error": email_error,
+    }), 201
 
 
 @bp.route("/api/shares/<int:share_id>", methods=["DELETE"])
@@ -432,6 +514,10 @@ def public_view(token: str, subpath: str):
         if rel_sub:
             parent_sub = rel_sub.rsplit("/", 1)[0] if "/" in rel_sub else ""
             up_url = url_for("share.public_view", token=token, subpath=parent_sub) if parent_sub else url_for("share.public_view", token=token)
+        upload_url = (
+            (url_for("share.public_upload", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_upload", token=token))
+            + pass_qs
+        )
         return render_template(
             "share_view.html",
             state="dir",
@@ -439,6 +525,8 @@ def public_view(token: str, subpath: str):
             crumbs=crumbs,
             entries=entries,
             up_url=up_url,
+            upload_url=upload_url,
+            max_upload_mb=public_upload_max_bytes() // (1024 * 1024),
             filename=target.name,
         )
 
@@ -537,3 +625,107 @@ def public_raw(token: str, subpath: str):
         abort(404)
     content = target.read_text(encoding="utf-8", errors="replace")
     return Response(content, mimetype="text/html")
+
+
+def _unique_upload_dest(dest_dir: Path, filename: str) -> Path:
+    base = dest_dir / filename
+    if not base.exists():
+        return base
+    stem = base.stem if base.suffix else base.name
+    suffix = base.suffix
+    i = 1
+    while True:
+        cand = dest_dir / f"{stem} ({i}){suffix}"
+        if not cand.exists():
+            return cand
+        i += 1
+
+
+@bp.route("/s/<token>/upload", defaults={"subpath": ""}, methods=["POST"])
+@bp.route("/s/<token>/upload/<path:subpath>", methods=["POST"])
+def public_upload(token: str, subpath: str):
+    row = _get_share_row(token)
+    if _check_share_active(row, allow_seen_media=True):
+        return jsonify({"error": "Delningslänken är inte längre giltig."}), 410
+    if not _is_unlocked(row, allow_media_pass=True):
+        return jsonify({"error": "Lösenord krävs."}), 403
+    if not row["is_dir"] or not (bool(row["allow_upload"]) if "allow_upload" in row.keys() else False):
+        return jsonify({"error": "Uppladdning är inte tillåten för den här delningen."}), 403
+    if _share_upload_blocked(token):
+        return jsonify({"error": "För många uppladdningar. Vänta en stund och försök igen."}), 429
+
+    shared_root, dest_dir, rel_sub = _resolve_shared_target(row, subpath)
+    if not dest_dir.is_dir():
+        return jsonify({"error": "Målmappen hittades inte."}), 404
+
+    files = request.files.getlist("files") or ([request.files["file"]] if "file" in request.files else [])
+    if not files:
+        return jsonify({"error": "Inga filer mottogs."}), 400
+
+    max_bytes = public_upload_max_bytes()
+    uploaded = []
+    errors = []
+    root_resolved = ROOT.resolve()
+
+    for f in files:
+        if not f or not f.filename:
+            continue
+        raw_name = os.path.basename(f.filename).strip()
+        if not raw_name or raw_name.startswith(".") or any(c in _BAD_FILENAME_CHARS for c in raw_name) or len(raw_name) > 200:
+            errors.append(f"Ogiltigt filnamn: '{f.filename}'")
+            continue
+
+        dest = _unique_upload_dest(dest_dir, raw_name).resolve()
+        try:
+            dest.relative_to(shared_root)
+            dest.relative_to(root_resolved)
+        except ValueError:
+            errors.append(f"Ogiltig målsökväg för '{raw_name}'")
+            continue
+
+        # Skriv strömmande med strikt storleksgräns (laddar inte stora filer i RAM)
+        written = 0
+        too_big = False
+        try:
+            with open(dest, "wb") as out:
+                while True:
+                    chunk = f.stream.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > max_bytes:
+                        too_big = True
+                        break
+                    out.write(chunk)
+            if too_big:
+                dest.unlink(missing_ok=True)
+                errors.append(f"'{raw_name}' är för stor (max {max_bytes // (1024 * 1024)} MB).")
+                continue
+        except OSError as e:
+            dest.unlink(missing_ok=True)
+            errors.append(f"Kunde inte spara '{raw_name}': {e}")
+            continue
+
+        search_index.index_file(dest)
+        child_sub = posixpath.join(rel_sub, dest.name) if rel_sub else dest.name
+        uploaded.append({
+            "name": dest.name,
+            "size": written,
+            "size_fmt": fmt_size(written),
+            "url": url_for("share.public_view", token=token, subpath=child_sub),
+            "download_url": url_for("share.public_download", token=token, subpath=child_sub) + _make_media_pass_query(row["id"], token),
+        })
+
+    _record_share_upload(token)
+
+    wants_json = (
+        request.headers.get("X-Requested-With") == "fetch"
+        or "application/json" in (request.headers.get("Accept") or "")
+    )
+    if not wants_json:
+        target_url = url_for("share.public_view", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_view", token=token)
+        return redirect(target_url)
+
+    if errors and not uploaded:
+        return jsonify({"success": False, "error": "; ".join(errors), "errors": errors}), 400
+    return jsonify({"success": True, "uploaded": uploaded, "errors": errors})

@@ -4,6 +4,7 @@
 
   let modalEl = null;
   let currentRel = '';
+  let currentIsDir = false;
 
   function esc(str) {
     return String(str || '').replace(/[&<>"']/g, c => ({
@@ -77,6 +78,16 @@
               <label for="dh-share-label">Etikett / anteckning (valfritt)</label>
               <input type="text" id="dh-share-label" maxlength="200" placeholder="t.ex. Till kund">
             </div>
+            <div class="dh-share-field" style="grid-column:1 / -1;">
+              <label for="dh-share-email">📧 Skicka länk till e-postadress (valfritt)</label>
+              <input type="email" id="dh-share-email" maxlength="254" placeholder="t.ex. mottagare@exempel.se">
+            </div>
+            <div class="dh-share-field" id="dh-share-upload-wrap" style="grid-column:1 / -1;display:none;">
+              <label style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;font-size:0.84rem;color:var(--text);margin:0.15rem 0 0;">
+                <input type="checkbox" id="dh-share-upload" style="width:auto;accent-color:var(--accent);">
+                <span>📤 Tillåt att mottagaren laddar upp filer till den här mappen</span>
+              </label>
+            </div>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
             <a href="/shares" class="btn" style="margin-right:auto;font-size:0.8rem;">Alla delningar</a>
@@ -86,7 +97,7 @@
         </form>
 
         <div class="dh-share-created" id="dh-share-created">
-          <div style="font-size:0.82rem;font-weight:600;">✓ Delningslänk skapad (read-only):</div>
+          <div id="dh-share-created-msg" style="font-size:0.82rem;font-weight:600;">✓ Delningslänk skapad:</div>
           <div class="dh-share-url-row">
             <input type="text" id="dh-share-new-url" readonly>
             <button type="button" class="btn btn-primary" id="dh-share-copy-new">Kopiera</button>
@@ -158,6 +169,7 @@
               <span class="dh-share-badge">⏱ ${esc(fmtDate(s.expires_at))}</span>
               <span class="dh-share-badge">👁 ${esc(views)}</span>
               ${s.has_password ? '<span class="dh-share-badge">🔒 Lösenord</span>' : ''}
+              ${s.allow_upload ? '<span class="dh-share-badge">📤 Uppladdning</span>' : ''}
             </div>
           </div>
           <div class="dh-share-btns">
@@ -186,6 +198,9 @@
     const maxVal = document.getElementById('dh-share-max').value.trim();
     const pwVal = document.getElementById('dh-share-pw').value;
     const labelVal = document.getElementById('dh-share-label').value.trim();
+    const emailVal = document.getElementById('dh-share-email').value.trim();
+    const uploadCb = document.getElementById('dh-share-upload');
+    const allowUpload = Boolean(currentIsDir && uploadCb && uploadCb.checked);
 
     const payload = {
       rel: currentRel,
@@ -193,6 +208,8 @@
       max_views: maxVal ? Number(maxVal) : null,
       password: pwVal || null,
       label: labelVal,
+      recipient_email: emailVal || null,
+      allow_upload: allowUpload,
     };
     try {
       const res = await fetch('/api/shares', {
@@ -208,9 +225,21 @@
       document.getElementById('dh-share-pw').value = '';
       document.getElementById('dh-share-max').value = '';
       document.getElementById('dh-share-label').value = '';
+      document.getElementById('dh-share-email').value = '';
+      if (uploadCb) uploadCb.checked = false;
+
       const createdBox = document.getElementById('dh-share-created');
+      const createdMsg = document.getElementById('dh-share-created-msg');
       const urlInput = document.getElementById('dh-share-new-url');
       urlInput.value = data.share.url;
+      let msg = data.share.allow_upload ? '✓ Delningslänk skapad (med uppladdning)' : '✓ Delningslänk skapad (skrivskyddad)';
+      if (data.email_sent && data.email_to) {
+        msg += ` och skickad till ${data.email_to}`;
+      }
+      createdMsg.textContent = msg + ':';
+      if (data.email_error) {
+        errEl.textContent = data.email_error;
+      }
       createdBox.style.display = 'block';
       copyText(data.share.url, document.getElementById('dh-share-copy-new'));
       loadShares();
@@ -219,12 +248,17 @@
     }
   }
 
-  function open(rel, displayName) {
+  function open(rel, displayName, isDir) {
     ensureModal();
     currentRel = String(rel || '').replace(/^\/+/, '');
+    currentIsDir = Boolean(isDir);
     document.getElementById('dh-share-title').textContent = '🔗 Dela: ' + (displayName || currentRel.split('/').pop() || currentRel);
     document.getElementById('dh-share-err').textContent = '';
     document.getElementById('dh-share-created').style.display = 'none';
+    const upWrap = document.getElementById('dh-share-upload-wrap');
+    const upCb = document.getElementById('dh-share-upload');
+    if (upWrap) upWrap.style.display = currentIsDir ? 'block' : 'none';
+    if (upCb) upCb.checked = false;
     modalEl.style.display = 'flex';
     loadShares();
   }
