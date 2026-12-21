@@ -3,6 +3,7 @@ from pathlib import Path
 from flask import Blueprint, request, jsonify, Response, send_file
 from auth import requires_auth
 from helpers import safe_path, get_dir_size_recursive, _save_version
+import search_index
 from config import ROOT
 from db import get_db
 
@@ -80,6 +81,7 @@ def api_save_file(rel):
         else:
             content = request.data.decode("utf-8")
         path.write_text(content, encoding="utf-8")
+        search_index.index_file(path)
         return jsonify({"success": True})
     except Exception as e:
         return jsonify({"error": str(e)}), 500

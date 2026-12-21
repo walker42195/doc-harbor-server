@@ -4,7 +4,10 @@ Länkarna är alltid skrivskyddade (read-only) och validerar strikt att begärda
 sökvägar stannar innanför den delade filen/mappen, aldrig exponerar dolda
 filer/mappar (.versions, .doc-harbor*) eller databasen.
 """
+import hashlib
+import hmac
 import posixpath
+import re
 import secrets
 import time
 from datetime import datetime
@@ -12,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from flask import (
-    Blueprint, Response, abort, jsonify, redirect, render_template,
+    Blueprint, Response, abort, current_app, jsonify, redirect, render_template,
     request, send_file, session, url_for,
 )
 from pygments import highlight
@@ -33,6 +36,50 @@ from helpers import _markdown_render, fmt_size, safe_path
 bp = Blueprint("share", __name__)
 
 SHARE_MAX_PW_FAILS = 15
+MEDIA_PASS_TTL = 300  # 5 minuter så bilder, PDF-visare och video-spolning hinner ladda på engångslänk
+_PREVIEW_BOT_RE = re.compile(
+    r"(TelegramBot|WhatsApp|Slackbot|Discordbot|facebookexternalhit|Facebot|"
+    r"Twitterbot|LinkedInBot|SkypeUriPreview|Pinterest|Viber|Line/|Mattermost|"
+    r"curl/|Wget/|Google-InspectionTool|bingpreview|Embedly|Quora Link Preview)",
+    re.IGNORECASE,
+)
+
+
+def _is_preview_request() -> bool:
+    if request.method == "HEAD":
+        return True
+    purpose = (request.headers.get("Sec-Purpose") or request.headers.get("Purpose") or "").lower()
+    if "prefetch" in purpose or "preview" in purpose:
+        return True
+    ua = request.headers.get("User-Agent") or ""
+    return bool(_PREVIEW_BOT_RE.search(ua))
+
+
+def _media_pass_sig(share_id: int, token: str, exp: int) -> str:
+    secret = str(current_app.secret_key or "doc-harbor").encode("utf-8")
+    msg = f"share-media:{share_id}:{token}:{exp}".encode("utf-8")
+    return hmac.new(secret, msg, hashlib.sha256).hexdigest()[:24]
+
+
+def _make_media_pass_query(share_id: int, token: str) -> str:
+    exp = int(time.time()) + MEDIA_PASS_TTL
+    sig = _media_pass_sig(share_id, token, exp)
+    return f"?m={sig}&e={exp}"
+
+
+def _has_valid_media_pass(row) -> bool:
+    sig = (request.args.get("m") or "").strip()
+    raw_exp = (request.args.get("e") or "").strip()
+    if not sig or not raw_exp:
+        return False
+    try:
+        exp = int(raw_exp)
+    except ValueError:
+        return False
+    if exp < int(time.time()) or exp > int(time.time()) + MEDIA_PASS_TTL + 60:
+        return False
+    expected = _media_pass_sig(row["id"], row["token"], exp)
+    return hmac.compare_digest(sig, expected)
 
 
 def _share_pw_blocked(token: str) -> bool:
@@ -257,8 +304,10 @@ def _resolve_shared_target(row, subpath: str = "") -> tuple[Path, Path, str]:
     return shared_root, target, str(rel_inside).replace("\\", "/")
 
 
-def _is_unlocked(row) -> bool:
+def _is_unlocked(row, allow_media_pass: bool = False) -> bool:
     if not row["password_hash"]:
+        return True
+    if allow_media_pass and _has_valid_media_pass(row):
         return True
     return session.get(f"share_auth:{row['id']}") == row["password_hash"][:16]
 
@@ -268,7 +317,7 @@ def _check_share_active(row, allow_seen_media: bool = False):
     if row["expires_at"] is not None and row["expires_at"] <= now:
         return "expired"
     if row["max_views"] is not None and (row["view_count"] or 0) >= row["max_views"]:
-        if allow_seen_media and session.get(f"share_media:{row['id']}"):
+        if allow_seen_media and (session.get(f"share_media:{row['id']}") or _has_valid_media_pass(row)):
             return None
         return "exhausted"
     return None
@@ -317,8 +366,8 @@ def public_unlock(token: str):
     ), 401
 
 
-@bp.route("/s/<token>", defaults={"subpath": ""})
-@bp.route("/s/<token>/b/<path:subpath>")
+@bp.route("/s/<token>", defaults={"subpath": ""}, methods=["GET", "HEAD"])
+@bp.route("/s/<token>/b/<path:subpath>", methods=["GET", "HEAD"])
 def public_view(token: str, subpath: str):
     row = _get_share_row(token)
     share_info = _serialize_share(row)
@@ -326,6 +375,15 @@ def public_view(token: str, subpath: str):
     reason = _check_share_active(row, allow_seen_media=False)
     if reason:
         return render_template("share_view.html", state=reason, share=share_info), 410
+
+    # Förbruka aldrig engångslänkar/max_views på HEAD-anrop eller chattappars länkförhandsvisare.
+    if row["max_views"] is not None and _is_preview_request():
+        return render_template(
+            "share_view.html",
+            state="preview",
+            share=share_info,
+            filename=share_info["name"],
+        )
 
     if not _is_unlocked(row):
         return render_template(
@@ -339,6 +397,7 @@ def public_view(token: str, subpath: str):
     shared_root, target, rel_sub = _resolve_shared_target(row, subpath)
     _increment_view(row["id"])
     share_info["view_count"] += 1
+    pass_qs = _make_media_pass_query(row["id"], token)
 
     # Brödsmulor inuti en delad mapp
     crumbs = [(shared_root.name, url_for("share.public_view", token=token))]
@@ -364,7 +423,7 @@ def public_view(token: str, subpath: str):
                     "mtime": st.st_mtime,
                     "sub": child_sub,
                     "url": url_for("share.public_view", token=token, subpath=child_sub),
-                    "download_url": url_for("share.public_download", token=token, subpath=child_sub) if p.is_file() else None,
+                    "download_url": (url_for("share.public_download", token=token, subpath=child_sub) + pass_qs) if p.is_file() else None,
                 })
             except OSError:
                 continue
@@ -385,8 +444,8 @@ def public_view(token: str, subpath: str):
 
     # Enskild fil
     suffix = target.suffix.lower()
-    media_url = url_for("share.public_media", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_media", token=token)
-    download_url = url_for("share.public_download", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_download", token=token)
+    media_url = (url_for("share.public_media", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_media", token=token)) + pass_qs
+    download_url = (url_for("share.public_download", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_download", token=token)) + pass_qs
     up_url = None
     if row["is_dir"]:
         parent_sub = rel_sub.rsplit("/", 1)[0] if "/" in rel_sub else ""
@@ -418,10 +477,16 @@ def public_view(token: str, subpath: str):
         if suffix == ".md":
             img_prefix = f"/s/{quote(token, safe='')}/media/" if row["is_dir"] else None
             rendered = str(_markdown_render(text, base_rel=rel_sub if img_prefix else None, image_url_prefix=img_prefix or "/image/"))
+            if img_prefix:
+                rendered = re.sub(
+                    r'(src="' + re.escape(img_prefix) + r'[^"?]+)(")',
+                    rf'\1{pass_qs}\2',
+                    rendered,
+                )
             common["has_mermaid"] = "language-mermaid" in rendered
             return render_template("share_view.html", content_type="markdown", content=rendered, **common)
         if suffix == ".html":
-            raw_url = url_for("share.public_raw", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_raw", token=token)
+            raw_url = (url_for("share.public_raw", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_raw", token=token)) + pass_qs
             return render_template("share_view.html", content_type="html", raw_url=raw_url, **common)
         try:
             lexer = get_lexer_for_filename(target.name)
@@ -439,7 +504,7 @@ def _serve_public_file(token: str, subpath: str, as_attachment: bool = False):
     row = _get_share_row(token)
     if _check_share_active(row, allow_seen_media=True):
         abort(410)
-    if not _is_unlocked(row):
+    if not _is_unlocked(row, allow_media_pass=True):
         abort(403)
     _, target, _ = _resolve_shared_target(row, subpath)
     if not target.is_file():
@@ -465,7 +530,7 @@ def public_raw(token: str, subpath: str):
     row = _get_share_row(token)
     if _check_share_active(row, allow_seen_media=True):
         abort(410)
-    if not _is_unlocked(row):
+    if not _is_unlocked(row, allow_media_pass=True):
         abort(403)
     _, target, _ = _resolve_shared_target(row, subpath)
     if not target.is_file() or target.suffix.lower() != ".html":

@@ -96,6 +96,8 @@ def create_app():
     from routes.gantt_routes import bp as gantt_bp
     from routes.share_routes import bp as share_bp
     from routes.dashboard_routes import bp as dashboard_bp
+    from routes.search_routes import bp as search_bp
+    from routes.trash_routes import bp as trash_bp
 
     app.register_blueprint(setup_bp)
     app.register_blueprint(auth_bp)
@@ -110,6 +112,8 @@ def create_app():
     app.register_blueprint(gantt_bp)
     app.register_blueprint(share_bp)
     app.register_blueprint(dashboard_bp)
+    app.register_blueprint(search_bp)
+    app.register_blueprint(trash_bp)
 
     from config import ROOT, DB_PATH
     from db import check_storage_writable
@@ -122,6 +126,8 @@ def create_app():
 
     import update_check
     update_check.start()
+    import search_index
+    search_index.start_background_index_if_empty()
     return app
 
 

@@ -130,6 +130,21 @@
 }
 .page-title-area h2 { font-size: 1.1rem; margin: 0 0 0.2rem; }
 .page-title-area p { font-size: 0.85rem; color: var(--text-muted); margin: 0; }
+.hist-tabs { display: inline-flex; gap: 0.35rem; }
+.hist-tab { padding: 0.24rem 0.65rem; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.8rem; cursor: pointer; }
+.hist-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+.diff-summary { font-size: 0.8rem; margin-left: 0.35rem; }
+.diff-add-cnt { color: #1a7f37; font-weight: 700; }
+.diff-del-cnt { color: #cf222e; font-weight: 700; }
+.diff-table { width: 100%; border-collapse: collapse; font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.82rem; line-height: 1.5; }
+.diff-table td { padding: 0.1rem 0.55rem; vertical-align: top; white-space: pre-wrap; word-break: break-word; }
+.diff-ln { width: 42px; text-align: right; color: var(--text-muted); user-select: none; border-right: 1px solid var(--border); }
+.diff-sign { width: 20px; text-align: center; user-select: none; font-weight: 700; }
+.diff-row-add td { background: rgba(26, 127, 55, 0.14); }
+.diff-row-add .diff-sign { color: #1a7f37; }
+.diff-row-del td { background: rgba(207, 34, 46, 0.14); }
+.diff-row-del .diff-sign { color: #cf222e; }
+.diff-row-hunk td { background: var(--bg); color: var(--text-muted); font-weight: 600; padding: 0.25rem 0.55rem; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 {% endblock %}
 
 {% block content %}
@@ -179,9 +194,20 @@
 
   {# ── Preview panel ── #}
   <div class="preview-panel">
-    <div class="preview-header">
+    <div class="preview-header" style="flex-wrap:wrap;">
       {% if version_label %}
         <span class="preview-header-label">Version från <strong class="local-time" data-ts="{{ version_mtime }}">{{ version_label }}</strong></span>
+        {% if diff_data is not none %}
+        <div class="hist-tabs">
+          <button type="button" class="hist-tab active" id="tab-hist-diff" onclick="switchHistTab('diff')">
+            Skillnader
+            <span class="diff-summary">
+              <span class="diff-add-cnt">+{{ diff_data.added }}</span> / <span class="diff-del-cnt">-{{ diff_data.removed }}</span>
+            </span>
+          </button>
+          <button type="button" class="hist-tab" id="tab-hist-preview" onclick="switchHistTab('preview')">Förhandsgranskning</button>
+        </div>
+        {% endif %}
         {% if request.user_role != 'read-only' %}
         <a class="btn btn-primary" style="font-size:0.8rem;padding:0.25rem 0.7rem;"
            href="{{ url_for('file.restore_view', rel=rel) }}"
@@ -199,7 +225,32 @@
     </div>
 
     {% if version_content is not none %}
-      <div class="preview-body">
+      {% if diff_data is not none %}
+      <div class="preview-body" id="hist-diff-pane" style="padding:0;">
+        {% if diff_data.identical %}
+          <div class="preview-placeholder">
+            <p>✓ Den här versionen har exakt samma innehåll som nuvarande fil.</p>
+          </div>
+        {% else %}
+          <table class="diff-table">
+            <tbody>
+              {% for line in diff_data.lines %}
+                {% if line.kind == 'hunk' %}
+                <tr class="diff-row-hunk"><td colspan="4">{{ line.text }}</td></tr>
+                {% elif line.kind == 'add' %}
+                <tr class="diff-row-add"><td class="diff-ln"></td><td class="diff-ln">{{ line.new_no }}</td><td class="diff-sign">+</td><td>{{ line.text }}</td></tr>
+                {% elif line.kind == 'del' %}
+                <tr class="diff-row-del"><td class="diff-ln">{{ line.old_no }}</td><td class="diff-ln"></td><td class="diff-sign">-</td><td>{{ line.text }}</td></tr>
+                {% else %}
+                <tr><td class="diff-ln">{{ line.old_no }}</td><td class="diff-ln">{{ line.new_no }}</td><td class="diff-sign"> </td><td>{{ line.text }}</td></tr>
+                {% endif %}
+              {% endfor %}
+            </tbody>
+          </table>
+        {% endif %}
+      </div>
+      {% endif %}
+      <div class="preview-body" id="hist-preview-pane" {% if diff_data is not none %}style="display:none;"{% endif %}>
         {% if file_ext == '.md' %}
           {{ version_content | markdown_render }}
         {% elif file_ext == '.html' %}
@@ -208,6 +259,16 @@
           <pre class="plain">{{ version_content }}</pre>
         {% endif %}
       </div>
+      {% if diff_data is not none %}
+      <script>
+        function switchHistTab(mode) {
+          document.getElementById('tab-hist-diff').classList.toggle('active', mode === 'diff');
+          document.getElementById('tab-hist-preview').classList.toggle('active', mode === 'preview');
+          document.getElementById('hist-diff-pane').style.display = mode === 'diff' ? '' : 'none';
+          document.getElementById('hist-preview-pane').style.display = mode === 'preview' ? '' : 'none';
+        }
+      </script>
+      {% endif %}
     {% else %}
       <div class="preview-placeholder">
         <p>👈 Klicka på en version i listan</p>

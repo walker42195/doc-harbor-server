@@ -174,13 +174,24 @@ def write_item(path: Path, content: str, keep_history: bool) -> str:
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(content, encoding="utf-8")
     os.replace(tmp, path)
+    import search_index
+    search_index.index_file(path)
     return file_version(path)
 
 
 def move_item(src: Path, dst: Path) -> None:
     """Flyttar filen och dess versionshistorik."""
+    root_resolved = ROOT.resolve()
+    try:
+        old_rel = str(src.resolve().relative_to(root_resolved)).replace("\\", "/")
+    except ValueError:
+        old_rel = ""
     shutil.move(str(src), str(dst))
     vsrc, vdst = _versions_dir(src), _versions_dir(dst)
     if vsrc.is_dir() and not vdst.exists():
         vdst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(vsrc), str(vdst))
+    import search_index
+    if old_rel:
+        search_index.remove_indexed_path(old_rel)
+    search_index.index_file(dst)

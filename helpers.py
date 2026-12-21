@@ -1,3 +1,4 @@
+import difflib
 import os
 import posixpath
 import re
@@ -319,6 +320,37 @@ def _list_versions(path: Path):
             "mtime": vfile.stat().st_mtime
         })
     return result
+
+
+def build_text_diff(old_text: str, new_text: str) -> dict:
+    """Bygger en strukturerad rad-för-rad-diff (context/add/del) med radnummer."""
+    old_lines = old_text.splitlines()
+    new_lines = new_text.splitlines()
+    matcher = difflib.SequenceMatcher(a=old_lines, b=new_lines)
+    out = []
+    added = 0
+    removed = 0
+    for group in matcher.get_grouped_opcodes(3):
+        first, last = group[0], group[-1]
+        out.append({
+            "kind": "hunk",
+            "old_no": None,
+            "new_no": None,
+            "text": f"@@ -{first[1] + 1},{last[2] - first[1]} +{first[3] + 1},{last[4] - first[3]} @@",
+        })
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                for k in range(i2 - i1):
+                    out.append({"kind": "ctx", "old_no": i1 + k + 1, "new_no": j1 + k + 1, "text": old_lines[i1 + k]})
+            if tag in ("replace", "delete"):
+                for i in range(i1, i2):
+                    removed += 1
+                    out.append({"kind": "del", "old_no": i + 1, "new_no": None, "text": old_lines[i]})
+            if tag in ("replace", "insert"):
+                for j in range(j1, j2):
+                    added += 1
+                    out.append({"kind": "add", "old_no": None, "new_no": j + 1, "text": new_lines[j]})
+    return {"added": added, "removed": removed, "lines": out, "identical": added == 0 and removed == 0}
 
 
 # ── Directory size ───────────────────────────────────────────────────────────

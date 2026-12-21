@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Papperskorg — doc-harbor{% endblock %}
+
+{% block extra_css %}
+.trash-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem; }
+.trash-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
+.trash-table { width: 100%; border-collapse: collapse; }
+.trash-table th, .trash-table td { padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--border); font-size: 0.88rem; text-align: left; }
+.trash-table th { background: var(--bg); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+.trash-table tr:last-child td { border-bottom: none; }
+.trash-empty { padding: 2.5rem; text-align: center; color: var(--text-muted); }
+.days-badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.74rem; border: 1px solid var(--border); background: var(--bg); color: var(--text-muted); }
+.days-badge.soon { color: #cf222e; border-color: #cf222e; background: rgba(207,34,46,0.1); font-weight: 600; }
+{% endblock %}
+
+{% block content %}
+<div class="trash-head">
+  <div>
+    <h1 style="font-size:1.35rem;margin-bottom:0.2rem;">🗑 Papperskorg</h1>
+    <p style="font-size:0.86rem;color:var(--text-muted);">Raderade filer och mappar sparas här i 30 dagar innan de rensas permanent.</p>
+  </div>
+  {% if request.user_role != 'read-only' %}
+  <button type="button" class="btn" id="btn-empty-trash" onclick="emptyTrash()" style="color:#cf222e;border-color:#cf222e;display:none;">🗑 Töm papperskorgen</button>
+  {% endif %}
+</div>
+
+<div class="trash-wrap">
+  <table class="trash-table">
+    <thead>
+      <tr>
+        <th>Namn &amp; ursprung</th>
+        <th>Plats</th>
+        <th>Storlek</th>
+        <th>Raderad av</th>
+        <th>Tid kvar</th>
+        <th style="text-align:right;">Åtgärder</th>
+      </tr>
+    </thead>
+    <tbody id="trash-tbody">
+      <tr><td colspan="6" class="trash-empty">Laddar...</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<script>
+const IS_RO = {{ (request.user_role == 'read-only') | tojson }};
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtTs(ts) {
+  if (!ts) return '';
+  return new Date(ts * 1000).toLocaleString('sv-SE', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+}
+
+async function restoreItem(id) {
+  const res = await fetch('/api/trash/' + encodeURIComponent(id) + '/restore', { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) {
+    alert(data.error || 'Kunde inte återställa objektet.');
+    return;
+  }
+  loadTrash();
+}
+
+async function deleteItemForever(id, name) {
+  if (!confirm(`Radera "${name}" permanent? Detta går inte att ångra.`)) return;
+  const res = await fetch('/api/trash/' + encodeURIComponent(id), { method: 'DELETE' });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    alert(d.error || 'Kunde inte radera objektet.');
+    return;
+  }
+  loadTrash();
+}
+
+async function emptyTrash() {
+  if (!confirm('Tömma papperskorgen permanent? Alla dina raderade filer försvinner för gott.')) return;
+  await fetch('/api/trash/empty', { method: 'POST' });
+  loadTrash();
+}
+
+async function loadTrash() {
+  const tbody = document.getElementById('trash-tbody');
+  const emptyBtn = document.getElementById('btn-empty-trash');
+  try {
+    const res = await fetch('/api/trash');
+    const data = await res.json();
+    const items = data.items || [];
+    if (emptyBtn) emptyBtn.style.display = items.length ? '' : 'none';
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="trash-empty">Papperskorgen är tom.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = '';
+    items.forEach(it => {
+      const tr = document.createElement('tr');
+      const daysCls = it.days_left <= 3 ? 'days-badge soon' : 'days-badge';
+      tr.innerHTML = `
+        <td>
+          <strong>${it.is_dir ? '📁' : '📄'} ${esc(it.name)}</strong>
+          <div style="font-size:0.74rem;color:var(--text-muted);">${esc(it.original_rel)}</div>
+        </td>
+        <td>${esc(it.scope_label)}</td>
+        <td style="white-space:nowrap;">${esc(it.size_fmt)}</td>
+        <td>
+          <div>${esc(it.deleted_by)}</div>
+          <div style="font-size:0.74rem;color:var(--text-muted);">${esc(fmtTs(it.deleted_at))}</div>
+        </td>
+        <td><span class="${daysCls}">${it.days_left} dagar kvar</span></td>
+        <td style="text-align:right;white-space:nowrap;">
+          ${!IS_RO ? `
+            <button type="button" class="btn btn-primary" data-restore style="font-size:0.78rem;padding:0.22rem 0.6rem;">↩ Återställ</button>
+            <button type="button" class="btn" data-del style="font-size:0.78rem;padding:0.22rem 0.55rem;color:#cf222e;border-color:#cf222e;">Radera permanent</button>
+          ` : '—'}
+        </td>
+      `;
+      const rBtn = tr.querySelector('[data-restore]');
+      const dBtn = tr.querySelector('[data-del]');
+      if (rBtn) rBtn.addEventListener('click', () => restoreItem(it.id));
+      if (dBtn) dBtn.addEventListener('click', () => deleteItemForever(it.id, it.name));
+      tbody.appendChild(tr);
+    });
+  } catch (e) {
+    tbody.innerHTML = '<tr><td colspan="6" class="trash-empty">Kunde inte ladda papperskorgen.</td></tr>';
+  }
+}
+
+loadTrash();
+</script>
+{% endblock %}

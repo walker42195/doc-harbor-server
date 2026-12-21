@@ -107,6 +107,45 @@ def init_db():
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_pinned_items_user ON pinned_items(username)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS trash_items (
+            id TEXT PRIMARY KEY,
+            owner_scope TEXT NOT NULL,
+            original_rel TEXT NOT NULL,
+            trash_rel TEXT NOT NULL,
+            name TEXT NOT NULL,
+            is_dir INTEGER NOT NULL DEFAULT 0,
+            size INTEGER NOT NULL DEFAULT 0,
+            deleted_by TEXT NOT NULL,
+            deleted_at REAL NOT NULL,
+            expires_at REAL NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_trash_scope ON trash_items(owner_scope)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_trash_expires ON trash_items(expires_at)")
+    try:
+        conn.execute("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS search_docs USING fts5(
+                rel UNINDEXED,
+                name,
+                folder,
+                kind UNINDEXED,
+                content,
+                mtime UNINDEXED,
+                tokenize='unicode61 remove_diacritics 2'
+            )
+        """)
+    except sqlite3.OperationalError:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS search_docs (
+                rel TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                folder TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                content TEXT NOT NULL,
+                mtime REAL NOT NULL
+            )
+        """)
     _add_column(conn, "users", "email", "TEXT")
     # 1 = inloggning kräver kod via e-post (styrs per konto av admin)
     _add_column(conn, "users", "mfa_email", "INTEGER NOT NULL DEFAULT 0")

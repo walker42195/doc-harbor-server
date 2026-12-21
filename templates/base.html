@@ -200,7 +200,7 @@
 <body>
   <header style="justify-content: space-between;">
     <div style="display: flex; align-items: center; gap: 1rem; overflow: hidden;">
-      <a class="logo" href="/">
+      <a class="logo" href="/home" title="Gå till Hem">
         <img src="{{ url_for('static', filename='favicon.png') }}" alt="" style="width: 24px; height: 24px; vertical-align: middle; border-radius: 5px;">
         <span style="font-weight: 800; letter-spacing: -0.3px; margin-left: 6px;">doc-harbor</span>
       </a>
@@ -216,6 +216,9 @@
       </nav>
     </div>
     <div style="display: flex; align-items: center; gap: 0.75rem; font-size: 0.85rem;">
+      {% if request.username %}
+      <button id="btn-global-search" type="button" onclick="window.DHSearch && DHSearch.open()" class="theme-btn" title="Sök i alla filer och moduler (Ctrl+K)">🔍 Sök <kbd style="font-size:0.7rem;opacity:0.75;margin-left:2px;">Ctrl+K</kbd></button>
+      {% endif %}
       <button id="btn-theme" type="button" onclick="toggleTheme()" class="theme-btn" title="Byt tema (Ljust/Mörkt)">🌓 Tema</button>
       <button id="btn-hc" type="button" onclick="toggleHC()" class="theme-btn" title="Höj kontrast">👁️ Kontrast</button>
       {% if request.username %}
@@ -224,6 +227,7 @@
           <a href="/users" style="color: #58a6ff; text-decoration: none; font-weight: 500;">⚙️ Användare</a>
         {% endif %}
         <a href="/home" style="color: #58a6ff; text-decoration: none; font-weight: 500;">🏠 Hem</a>
+        <a href="/" style="color: #58a6ff; text-decoration: none; font-weight: 500;">📁 Filer</a>
         <a href="/groups" style="color: #58a6ff; text-decoration: none; font-weight: 500;">👥 Grupper</a>
         <a href="/todo" style="color: #58a6ff; text-decoration: none; font-weight: 500;">📝 Todo</a>
         <a href="/kanban" style="color: #58a6ff; text-decoration: none; font-weight: 500;">📋 Kanban</a>
@@ -231,6 +235,7 @@
         {% if public_shares_enabled %}
           <a href="/shares" style="color: #58a6ff; text-decoration: none; font-weight: 500;">🔗 Delningar</a>
         {% endif %}
+        <a href="/trash" style="color: #58a6ff; text-decoration: none; font-weight: 500;">🗑 Papperskorg</a>
         <a href="/backup" style="color: #58a6ff; text-decoration: none; font-weight: 500;">💾 Backup</a>
         <a href="/logout" style="color: #8b949e; text-decoration: none; font-size: 0.8rem;">Logga ut</a>
       {% endif %}
@@ -282,5 +287,8 @@
       });
     });
   </script>
+  {% if request.username %}
+  <script src="{{ url_for('static', filename='search-modal.js') }}?v={{ app_version }}"></script>
+  {% endif %}
 </body>
 </html>

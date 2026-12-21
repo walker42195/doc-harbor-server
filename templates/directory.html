@@ -1240,7 +1240,7 @@ if (!isReadOnly) {
     }
   });
 
-  const breadcrumbs = Array.from(document.querySelectorAll('.breadcrumb a, a.logo'));
+  const breadcrumbs = Array.from(document.querySelectorAll('.breadcrumb a'));
   breadcrumbs.forEach(link => {
     let destDir = '';
     const href = link.getAttribute('href');
@@ -2282,7 +2282,7 @@ function restoreSidebarSections(defaultActiveSecId) {
 // Append ?view=size query to tree and navigation elements
 function preserveSizeViewParameter() {
   if (viewMode === 'size') {
-    document.querySelectorAll('.breadcrumb a, a.logo, .tree-name').forEach(link => {
+    document.querySelectorAll('.breadcrumb a, .tree-name').forEach(link => {
       try {
         const url = new URL(link.href, window.location.origin);
         url.searchParams.set('view', 'size');

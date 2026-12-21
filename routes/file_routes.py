@@ -12,8 +12,10 @@ from auth import requires_auth
 from helpers import (
     safe_path, make_breadcrumbs, parent_url, fmt_size,
     _save_version, _list_versions, _versions_dir,
-    render_file, ensure_user_default_structure,
+    render_file, ensure_user_default_structure, build_text_diff,
 )
+import search_index
+import trash
 from config import ROOT, IMAGE_EXTENSIONS, PASTE_IMAGE_MAX_BYTES
 
 bp = Blueprint("file", __name__)
@@ -216,6 +218,7 @@ def api_paste_image():
     except ValueError:
         return jsonify({"error": "Ogiltig filväg"}), 403
     dest.write_bytes(data)
+    search_index.index_file(dest)
 
     rel_saved = str(dest.relative_to(ROOT.resolve()))
     return jsonify({
@@ -301,6 +304,7 @@ def save_view(rel):
         abort(404)
     _save_version(path)
     path.write_text(request.form.get("content", ""), encoding="utf-8")
+    search_index.index_file(path)
     return redirect(url_for("file.browse_view", rel=rel))
 
 
@@ -316,6 +320,7 @@ def history_view(rel):
     version_content = None
     version_label = None
     version_mtime = None
+    diff_data = None
 
     if v:
         if ".." in v or "/" in v or "\\" in v:
@@ -324,8 +329,9 @@ def history_view(rel):
         if vfile.is_file():
             try:
                 version_content = vfile.read_text(encoding="utf-8", errors="replace")
+                current_content = path.read_text(encoding="utf-8", errors="replace")
+                diff_data = build_text_diff(version_content, current_content)
                 version_mtime = vfile.stat().st_mtime
-                from datetime import datetime
                 try:
                     dt = datetime.strptime(v, "%Y-%m-%dT%H-%M-%S")
                     version_label = dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -344,8 +350,36 @@ def history_view(rel):
         version_content=version_content,
         version_label=version_label,
         version_mtime=version_mtime,
+        diff_data=diff_data,
         file_ext=path.suffix.lower(),
     )
+
+
+@bp.route("/api/history/<path:rel>")
+@requires_auth
+def api_history_list(rel):
+    path = safe_path(rel)
+    if not path.is_file():
+        return jsonify({"error": "Filen hittades inte"}), 404
+    return jsonify({"versions": _list_versions(path)})
+
+
+@bp.route("/api/history/<path:rel>/diff")
+@requires_auth
+def api_history_diff(rel):
+    path = safe_path(rel)
+    if not path.is_file():
+        return jsonify({"error": "Filen hittades inte"}), 404
+    v = (request.args.get("v") or "").strip()
+    if not v or ".." in v or "/" in v or "\\" in v:
+        return jsonify({"error": "Ogiltig version"}), 400
+    vfile = _versions_dir(path) / v
+    if not vfile.is_file():
+        return jsonify({"error": "Versionen hittades inte"}), 404
+    old_text = vfile.read_text(encoding="utf-8", errors="replace")
+    new_text = path.read_text(encoding="utf-8", errors="replace")
+    diff = build_text_diff(old_text, new_text)
+    return jsonify({"version": v, **diff})
 
 
 @bp.route("/restore/<path:rel>", methods=["POST"])
@@ -364,6 +398,7 @@ def restore_view(rel):
         abort(404)
     _save_version(path)
     shutil.copy2(vfile, path)
+    search_index.index_file(path)
     return redirect(url_for("file.browse_view", rel=rel))
 
 
@@ -376,10 +411,7 @@ def delete_view(rel):
     if not path.exists():
         abort(404)
     parent_rel = rel.rsplit("/", 1)[0] if "/" in rel else ""
-    if path.is_file():
-        path.unlink()
-    elif path.is_dir():
-        shutil.rmtree(path)
+    trash.move_to_trash(path, request.username)
     return redirect(url_for("file.browse_view", rel=parent_rel))
 
 
@@ -404,6 +436,7 @@ def new_file():
         abort(403)
     if not file_path.exists():
         file_path.write_text("", encoding="utf-8")
+        search_index.index_file(file_path)
     return redirect(url_for("file.edit_view", rel=str(file_path.relative_to(ROOT))))
 
 
@@ -467,6 +500,7 @@ def upload_files(rel):
                 os.utime(dest_path, (mtime, mtime))
             except Exception:
                 pass
+        search_index.index_file(dest_path)
     return jsonify({"success": True})
 
 
@@ -517,6 +551,8 @@ def move_items():
                 if dest_vdir.exists():
                     shutil.rmtree(dest_vdir)
                 shutil.move(str(src_vdir), str(dest_vdir))
+            search_index.remove_indexed_path(src_rel)
+            search_index.reindex_path(dest_path)
             moved.append(src_rel)
         except Exception as e:
             errors.append(f"Misslyckades att flytta '{src_path.name}': {str(e)}")
@@ -554,6 +590,8 @@ def rename_item(rel):
             if new_vdir.exists():
                 shutil.rmtree(new_vdir)
             shutil.move(str(vdir), str(new_vdir))
+        search_index.remove_indexed_path(rel)
+        search_index.reindex_path(new_path)
     except Exception:
         abort(500)
     parent_rel = rel.rsplit("/", 1)[0] if "/" in rel else ""
@@ -580,10 +618,7 @@ def delete_batch():
         if not path.exists():
             continue
         try:
-            if path.is_file():
-                path.unlink()
-            elif path.is_dir():
-                shutil.rmtree(path)
+            trash.move_to_trash(path, request.username)
             deleted.append(rel)
         except Exception as e:
             errors.append(f"Kunde inte radera '{path.name}': {str(e)}")
@@ -655,6 +690,9 @@ def paste_items():
                         shutil.copytree(str(src_vdir), str(dest_vdir), dirs_exist_ok=True)
                 elif src_path.is_dir():
                     shutil.copytree(str(src_path), str(dest_path))
+            if action == "cut":
+                search_index.remove_indexed_path(src_rel)
+            search_index.reindex_path(dest_path)
             success_count += 1
         except Exception as e:
             errors.append(f"Misslyckades med '{src_path.name}': {str(e)}")

@@ -238,6 +238,8 @@
         deleteFormEl.dataset.filename = item.name;
       }
 
+      window.dispatchEvent(new CustomEvent('dh:imagechange', { detail: item }));
+
       [prevEl, headerPrevEl].forEach((el) => {
         if (el && prevItem) el.href = prevItem.url;
       });
