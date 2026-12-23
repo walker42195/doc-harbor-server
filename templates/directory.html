@@ -77,6 +77,23 @@ main {
   background: var(--active-bg);
   color: var(--accent) !important;
 }
+.pin-row-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 0.92rem;
+  padding: 0.2rem 0.35rem;
+  border-radius: 4px;
+  line-height: 1;
+}
+.pin-row-btn:hover {
+  background: var(--active-bg);
+  color: var(--accent);
+}
+.pin-row-btn.pinned {
+  color: #d29922;
+}
 .icon { margin-right: 0.4rem; font-style: normal; }
 .col-size, .col-date {
   color: var(--text-muted);
@@ -138,6 +155,7 @@ main {
 .modal-close { position: absolute; top: 0.75rem; right: 1rem; background: none; border: none; font-size: 1.2rem; cursor: pointer; color: var(--text-muted); }
 .view-modes {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 .view-btn {
@@ -586,7 +604,7 @@ main {
           📊 Storleksanalys (ncdu)
         </a>
       </div>
-      <div style="display:flex;gap:0.5rem;align-items:center;">
+      <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
         <span style="font-size:0.85rem;color:var(--text-muted);">
           {% if view_mode == 'flat' %}
             {% if flat_truncated %}<span style="color:#cf222e;">⚠ Visar {{ entries|length }} av fler (max {{ flat_max }}) — navigera till en undermapp</span>
@@ -601,6 +619,9 @@ main {
         {% if rel and public_shares_enabled %}
         <button type="button" class="btn" id="btn-share-current-dir" title="Dela den här mappen via länk (med valfri uppladdning)">🔗 Dela mapp</button>
         {% endif %}
+        {% endif %}
+        {% if rel %}
+        <button type="button" class="btn" id="btn-pin-current-dir" title="Fäst den här mappen som favorit på Hem">☆ Fäst mapp</button>
         {% endif %}
       </div>
     </div>
@@ -674,6 +695,7 @@ main {
             </td>
             <td class="col-date local-time" data-ts="{{ e.mtime }}">{{ fmt_time(e.mtime) }}</td>
             <td style="text-align:right;padding:0.3rem 0.75rem;white-space:nowrap;">
+              <button type="button" class="pin-row-btn" data-pin-rel="{{ e.rel }}" data-pin-kind="{{ 'dir' if e.is_dir else 'file' }}" data-pin-label="{{ e.name }}" title="Fäst som favorit på Hem" aria-label="Fäst som favorit">☆</button>
               {% if not e.is_dir %}
               <a href="{{ url_for('file.download_view', rel=e.rel) }}" class="download-btn" title="Ladda ner">⬇</a>
               {% endif %}
@@ -823,6 +845,7 @@ function closeModal(id) {
 
 // Variables from Jinja
 const currentRel = {{ rel|tojson }};
+const currentDirLabel = {{ (crumbs[-1][0] if crumbs and crumbs|length > 1 else '')|tojson }};
 const userRole = {{ request.user_role|tojson }};
 const currentUsername = {{ request.username|tojson }};
 const isReadOnly = (userRole === "read-only");
@@ -1394,6 +1417,8 @@ document.addEventListener('contextmenu', function(e) {
     const ctxPinEl = document.getElementById('ctx-pin');
     if (ctxPinEl) {
       ctxPinEl.style.display = (selectedRels.size === 1) ? 'flex' : 'none';
+      const pinKind = rightClickedIsDir ? 'dir' : 'file';
+      ctxPinEl.textContent = pinnedKeys.has(pinKind + ':' + rightClickedRel) ? '⭐ Ta bort favorit' : '☆ Fäst som favorit';
     }
     
     const ctxPaste = document.getElementById('ctx-paste');
@@ -1481,6 +1506,86 @@ if (btnShareCurDir) {
   });
 }
 
+const pinnedKeys = new Set();
+
+function pinDisplayLabel(rel, fallbackName) {
+  if (rel && rel.startsWith('Groups/')) {
+    const parts = rel.split('/');
+    if (parts.length === 2 && groupMap[parts[1]]) {
+      return groupMap[parts[1]];
+    }
+  }
+  return fallbackName || (rel ? rel.split('/').pop() : '');
+}
+
+function renderPinIndicators() {
+  const curBtn = document.getElementById('btn-pin-current-dir');
+  if (curBtn && currentRel) {
+    const pinned = pinnedKeys.has('dir:' + currentRel);
+    curBtn.textContent = pinned ? '⭐ Fäst' : '☆ Fäst mapp';
+    curBtn.title = pinned ? 'Ta bort mappen från favoriter på Hem' : 'Fäst den här mappen som favorit på Hem';
+  }
+  document.querySelectorAll('.pin-row-btn').forEach(btn => {
+    const rel = btn.getAttribute('data-pin-rel');
+    const kind = btn.getAttribute('data-pin-kind') || 'file';
+    const pinned = pinnedKeys.has(kind + ':' + rel);
+    btn.textContent = pinned ? '⭐' : '☆';
+    btn.classList.toggle('pinned', pinned);
+    btn.title = pinned ? 'Ta bort från favoriter' : 'Fäst som favorit på Hem';
+  });
+}
+
+async function refreshPinsState() {
+  try {
+    const res = await fetch('/api/pins', { credentials: 'same-origin' });
+    if (!res.ok) return;
+    const data = await res.json();
+    pinnedKeys.clear();
+    (data.pins || []).forEach(p => {
+      if (p.kind && p.rel) pinnedKeys.add(p.kind + ':' + p.rel);
+    });
+    renderPinIndicators();
+  } catch (_) {}
+}
+
+async function togglePin(rel, kind, label) {
+  if (!rel) return;
+  const key = kind + ':' + rel;
+  const already = pinnedKeys.has(key);
+  try {
+    const res = await fetch('/api/pins', {
+      method: already ? 'DELETE' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(already ? { rel, kind } : { rel, kind, label: pinDisplayLabel(rel, label) }),
+    });
+    if (res.ok) {
+      await refreshPinsState();
+      showToast(already ? 'Borttagen från favoriter' : '⭐ Fäst på Hem-översikten');
+    }
+  } catch (_) {}
+}
+
+const btnPinCurDir = document.getElementById('btn-pin-current-dir');
+if (btnPinCurDir) {
+  btnPinCurDir.addEventListener('click', () => {
+    togglePin(currentRel, 'dir', currentDirLabel || currentRel.split('/').pop());
+  });
+}
+
+const dirBoxEl = document.querySelector('.dir-box');
+if (dirBoxEl) {
+  dirBoxEl.addEventListener('click', function(e) {
+    const btn = e.target.closest('.pin-row-btn');
+    if (!btn) return;
+    e.stopPropagation();
+    const rel = btn.getAttribute('data-pin-rel');
+    const kind = btn.getAttribute('data-pin-kind') || 'file';
+    const label = btn.getAttribute('data-pin-label') || '';
+    togglePin(rel, kind, label);
+  });
+}
+
 const ctxPin = document.getElementById('ctx-pin');
 if (ctxPin) {
   ctxPin.addEventListener('click', async function() {
@@ -1488,14 +1593,7 @@ if (ctxPin) {
     if (selectedRels.size !== 1) return;
     const rel = Array.from(selectedRels)[0];
     const kind = rightClickedIsDir ? 'dir' : 'file';
-    try {
-      const res = await fetch('/api/pins', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rel, kind, label: rightClickedName || rel.split('/').pop() }),
-      });
-      if (res.ok) showToast('⭐ Fäst på Hem-översikten');
-    } catch (_) {}
+    await togglePin(rel, kind, rightClickedName);
   });
 }
 
@@ -2095,6 +2193,7 @@ async function runSizeAnalysis() {
             ${countLabel}
           </td>
           <td style="text-align:right; padding: 0.3rem 0.75rem; white-space: nowrap;">
+            <button type="button" class="pin-row-btn" data-pin-rel="${e.rel.replace(/"/g, '&quot;')}" data-pin-kind="${e.is_dir ? 'dir' : 'file'}" data-pin-label="${e.name.replace(/"/g, '&quot;')}" title="Fäst som favorit på Hem" aria-label="Fäst som favorit">☆</button>
             ${!e.is_dir ? `<a href="/download/${encodeRelPath(e.rel)}" class="download-btn" title="Ladda ner">⬇</a>` : ''}
             ${!isReadOnly ? `
               <form method="POST" action="/delete/${e.rel}" style="display:inline" onsubmit="return confirm('Vill du verkligen radera ${e.name}?')">
@@ -2123,6 +2222,7 @@ async function runSizeAnalysis() {
     
     // Rebind events on the newly generated rows
     rebindRowEvents();
+    renderPinIndicators();
     preserveSizeViewParameter();
     
     const newTable = dirBox.querySelector('.dir-table');
@@ -2437,6 +2537,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   
   // Update visual opacity of any cut files in clipboard
   updateClipboardVisuals();
+  refreshPinsState();
   
   if (viewMode === 'size') {
     runSizeAnalysis();

@@ -138,7 +138,7 @@ async function loadDashboard() {
     document.getElementById('cnt-pins').textContent = String(pins.length);
     const pinsBox = document.getElementById('box-pins');
     if (!pins.length) {
-      pinsBox.innerHTML = '<div class="dash-empty">Inga fästa favoriter ännu. Klicka på <strong>☆ Fäst</strong> på en fil eller högerklicka i en mapp.</div>';
+      pinsBox.innerHTML = '<div class="dash-empty">Inga fästa favoriter ännu. Klicka på <strong>☆ Fäst</strong> på en fil eller mapp, eller använd stjärnikonen i fillistan.</div>';
     } else {
       const ul = document.createElement('ul');
       ul.className = 'dash-list';

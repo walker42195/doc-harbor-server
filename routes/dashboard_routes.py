@@ -48,10 +48,23 @@ def _pin_exists(kind: str, rel: str) -> bool:
     if kind in ("file", "dir", "gantt"):
         try:
             p = safe_path(rel)
-            return p.exists()
+            return p.is_dir() if kind == "dir" else p.is_file()
         except Exception:
             return False
     return True
+
+
+def _default_dir_label(rel: str, fallback: str) -> str:
+    parts = [p for p in rel.split("/") if p]
+    if len(parts) == 2 and parts[0] == "Groups":
+        conn = get_db()
+        try:
+            row = conn.execute("SELECT name FROM groups WHERE id = ?", (parts[1],)).fetchone()
+            if row and row["name"]:
+                return row["name"]
+        finally:
+            conn.close()
+    return fallback
 
 
 def _collect_recent_files(username: str, role: str) -> list[dict]:
@@ -286,9 +299,13 @@ def api_add_pin():
         target = safe_path(rel)
         if not target.exists():
             return jsonify({"error": "Objektet hittades inte."}), 404
+        if kind == "dir" and not target.is_dir():
+            return jsonify({"error": "Objektet är inte en mapp."}), 400
+        if kind in ("file", "gantt") and not target.is_file():
+            return jsonify({"error": "Objektet är inte en fil."}), 400
         rel = str(target.relative_to(ROOT.resolve()))
         if not label:
-            label = target.name
+            label = _default_dir_label(rel, target.name) if kind == "dir" else target.name
 
     conn = get_db()
     conn.execute(
