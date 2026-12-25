@@ -1,14 +1,19 @@
 """Backup och återställning för doc-harbor.
 
-Tre delar kan exporteras och importeras var för sig, som .zip:
+Fyra delar kan exporteras och importeras var för sig, som .zip:
   - files   Filer: användarens hemmapp Users/<namn>/ (utom Todos/ och Kanban/).
             För admin även alla mappar och filer i roten utom Users/ och Groups/.
   - todo    Att-göra-listor: Users/<namn>/Todos/*.txt
   - kanban  Kanban-tavlor:   Users/<namn>/Kanban/*.json
+  - groups  Grupper:         Groups/<grupp-id>/ (alla filer, mappar, Todos/,
+            Kanban/ och tidsscheman) för alla grupper användaren har behörighet
+            till, eller en enskild vald grupp.
 
-Arkiven innehåller aldrig något användarnamn i sökvägarna (allt ligger under
-data/), så en import hamnar ALLTID under den inloggade användarens hemmapp,
-oavsett vem som exporterade. Ingen import kan skriva utanför Users/<inloggad>/.
+Personliga arkiv (files, todo, kanban) innehåller aldrig något användarnamn i
+sökvägarna (allt ligger under data/), så en import hamnar ALLTID under den
+inloggade användarens hemmapp, oavsett vem som exporterade. Grupparkiv återställs
+i befintlig grupp bara om användaren är medlem (eller admin), annars skapas en
+ny grupp med användaren som ägare.
 
 Admin kan dessutom ta en fullständig backup (.tar.gz) av hela instansen: alla
 filer, grupper, versionshistorik och databasen. Den kan bara återställas i en
@@ -28,6 +33,7 @@ import stat
 import tarfile
 import threading
 import time
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -41,8 +47,13 @@ MANIFEST = "doc-harbor-backup.json"
 FULL_MANIFEST = "doc-harbor-full-backup.json"
 DATA_PREFIX = "data/"
 FULL_DB_NAME = "database/doc-harbor.db"
-PARTS = ("files", "todo", "kanban")
-PART_LABELS = {"files": "Filer", "todo": "Att-göra-listor", "kanban": "Kanban-tavlor"}
+PARTS = ("files", "todo", "kanban", "groups")
+PART_LABELS = {
+    "files": "Filer",
+    "todo": "Att-göra-listor",
+    "kanban": "Kanban-tavlor",
+    "groups": "Grupper",
+}
 
 # Tempmapp för export/import. Bör ligga på samma filsystem/mount som ROOT och
 # DB_PATH (filerna flyttas med os.replace). Produktionen: TMP_DIR=/data/tmp.
@@ -50,6 +61,8 @@ TMP_DIR = Path(os.environ.get("TMP_DIR", str(ROOT / ".doc-harbor-backup-tmp"))).
 HOME_RESERVED = {"Todos", "Kanban"}
 ROOT_EXCLUDE = {"Users", "Groups"}
 NAME_RE = re.compile(r"[^a-zA-Z0-9_@.+-]")
+GROUP_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_GROUP_FOLDER_BAD_RE = re.compile(r'[\\/\x00:*?"<>|]+')
 
 MAX_IMPORT_BYTES = int(os.environ.get("BACKUP_MAX_IMPORT_MB", "20480")) * 1024 * 1024
 MAX_IMPORT_FILES = int(os.environ.get("BACKUP_MAX_IMPORT_FILES", "200000"))
@@ -81,6 +94,92 @@ def user_home(username: str) -> Path:
     home = (users / safe_username(username)).resolve()
     home.relative_to(users)  # skydd: får aldrig hamna utanför Users/
     return home
+
+
+def group_dir(group_id: str) -> Path:
+    if not GROUP_ID_RE.match(group_id or ""):
+        raise BackupError("Ogiltigt grupp-id.")
+    groups_root = (ROOT / "Groups").resolve()
+    gdir = (groups_root / group_id).resolve()
+    try:
+        gdir.relative_to(groups_root)  # skydd: får aldrig hamna utanför Groups/
+    except ValueError:
+        raise BackupError("Ogiltigt grupp-id.")
+    return gdir
+
+
+def accessible_groups(username: str, role: str) -> list[dict]:
+    """Grupper användaren har behörighet till (alla för admin), sorterade på namn."""
+    from db import get_db
+    conn = get_db()
+    try:
+        if role == "admin":
+            rows = conn.execute(
+                "SELECT id, name, description FROM groups ORDER BY name COLLATE NOCASE, id"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT g.id, g.name, g.description "
+                "FROM groups g JOIN group_members gm ON g.id = gm.group_id "
+                "WHERE gm.username = ? ORDER BY g.name COLLATE NOCASE, g.id",
+                (username,),
+            ).fetchall()
+    finally:
+        conn.close()
+    return [{"id": r["id"], "name": r["name"], "description": r["description"] or ""} for r in rows]
+
+
+def get_accessible_group(group_id: str, username: str, role: str) -> dict | None:
+    """Returnerar gruppen om användaren har behörighet till den, annars None."""
+    if not GROUP_ID_RE.match(group_id or ""):
+        return None
+    from db import get_db
+    conn = get_db()
+    try:
+        if role == "admin":
+            row = conn.execute(
+                "SELECT id, name, description FROM groups WHERE id = ?",
+                (group_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT g.id, g.name, g.description "
+                "FROM groups g JOIN group_members gm ON g.id = gm.group_id "
+                "WHERE g.id = ? AND gm.username = ?",
+                (group_id, username),
+            ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    return {"id": row["id"], "name": row["name"], "description": row["description"] or ""}
+
+
+def group_exists(group_id: str) -> bool:
+    if not GROUP_ID_RE.match(group_id or ""):
+        return False
+    from db import get_db
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT 1 FROM groups WHERE id = ?", (group_id,)).fetchone()
+    finally:
+        conn.close()
+    return row is not None
+
+
+def _safe_group_folder(name: str, used_lower: set[str]) -> str:
+    clean = _GROUP_FOLDER_BAD_RE.sub("_", (name or "").strip())
+    clean = re.sub(r"\s+", " ", clean).strip(" .")
+    if not clean or clean in (".", ".."):
+        clean = "Grupp"
+    clean = clean[:100].rstrip(" .") or "Grupp"
+    cand = clean
+    n = 2
+    while cand.lower() in used_lower:
+        cand = f"{clean} ({n})"
+        n += 1
+    used_lower.add(cand.lower())
+    return cand
 
 
 def part_target(part: str, username: str) -> Path:
@@ -187,8 +286,8 @@ def iter_part_entries(part: str, username: str, role: str):
             yield "file", p, DATA_PREFIX + p.name, st
 
 
-def _manifest(part: str, username: str, count: int, size: int) -> dict:
-    return {
+def _manifest(part: str, username: str, count: int, size: int, extra: dict | None = None) -> dict:
+    data = {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
         "part": part,
@@ -198,14 +297,78 @@ def _manifest(part: str, username: str, count: int, size: int) -> dict:
         "file_count": count,
         "total_bytes": size,
     }
+    if extra:
+        data.update(extra)
+    return data
 
 
-def write_part_zip(fileobj, part: str, username: str, role: str):
+def _write_groups_zip(zf: zipfile.ZipFile, username: str, role: str, group_id: str | None = None):
+    if group_id:
+        grp = get_accessible_group(group_id, username, role)
+        if not grp:
+            raise BackupError("Gruppen hittades inte eller så har du inte behörighet.")
+        selected = [grp]
+    else:
+        selected = accessible_groups(username, role)
+
+    used_lower: set[str] = set()
+    meta_groups = []
+    count = 0
+    total = 0
+
+    for grp in selected:
+        folder = _safe_group_folder(grp["name"], used_lower)
+        meta_groups.append({
+            "id": grp["id"],
+            "name": grp["name"],
+            "description": grp["description"],
+            "folder": folder,
+        })
+        gdir = group_dir(grp["id"])
+        try:
+            mtime = gdir.lstat().st_mtime if gdir.is_dir() else time.time()
+        except OSError:
+            mtime = time.time()
+        zi = zipfile.ZipInfo(DATA_PREFIX + folder + "/", date_time=_zip_datetime(mtime))
+        zi.external_attr = (0o40755 << 16) | 0x10
+        zf.writestr(zi, b"")
+
+        if not gdir.is_dir():
+            continue
+        for kind, path, rel, st in _walk(gdir):
+            arc = DATA_PREFIX + folder + "/" + rel
+            if kind == "dir":
+                zi = zipfile.ZipInfo(arc + "/", date_time=_zip_datetime(st.st_mtime))
+                zi.external_attr = (0o40755 << 16) | 0x10
+                zf.writestr(zi, b"")
+                continue
+            zi = zipfile.ZipInfo(arc, date_time=_zip_datetime(st.st_mtime))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o100644 << 16
+            try:
+                with open(path, "rb") as src, zf.open(zi, "w", force_zip64=st.st_size > 2**31 - 2**24) as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+            except OSError as e:
+                logging.warning("Backup (grupper): hoppar över %s: %s", path, e)
+                continue
+            count += 1
+            total += st.st_size
+
+    zf.writestr(
+        MANIFEST,
+        json.dumps(_manifest("groups", username, count, total, extra={"groups": meta_groups}), ensure_ascii=False, indent=2),
+    )
+
+
+def write_part_zip(fileobj, part: str, username: str, role: str, group_id: str | None = None):
     """Skriver en dels zip-arkiv till fileobj (som kan vara en ström)."""
     count = 0
     total = 0
     with zipfile.ZipFile(fileobj, "w", compression=zipfile.ZIP_DEFLATED,
                          compresslevel=6, allowZip64=True) as zf:
+        if part == "groups":
+            _write_groups_zip(zf, username, role, group_id=group_id)
+            return
         for kind, path, arc, st in iter_part_entries(part, username, role):
             if kind == "dir":
                 zi = zipfile.ZipInfo(arc + "/", date_time=_zip_datetime(st.st_mtime))
@@ -451,8 +614,211 @@ def read_manifest_zip(zf) -> dict:
     return m
 
 
-def import_part(archive: Path, username: str, mode: str, progress=lambda **kw: None) -> dict:
-    """Importerar en dels zip till den inloggade användarens hemmapp.
+def _import_groups(zf: zipfile.ZipFile, manifest: dict, username: str, role: str, mode: str, progress) -> dict:
+    from db import get_db
+    from helpers import _save_version
+
+    raw_groups = manifest.get("groups")
+    if not isinstance(raw_groups, list):
+        raise BackupError("Backupen saknar gruppinformation.")
+    if not raw_groups:
+        raise BackupError("Backupen innehåller inga grupper.")
+
+    group_specs = []
+    seen_folders: set[str] = set()
+    for entry in raw_groups:
+        if not isinstance(entry, dict):
+            raise BackupError("Ogiltig gruppinformation i backupen.")
+        folder = str(entry.get("folder") or "")
+        parts = _clean_parts(folder)
+        if not parts or len(parts) != 1 or parts[0] != folder or folder.startswith("."):
+            raise BackupError("Ogiltigt gruppmappnamn i backupen.")
+        if folder.lower() in seen_folders:
+            raise BackupError("Ogiltig gruppbackup (duplicerad mapp).")
+        seen_folders.add(folder.lower())
+        group_specs.append({
+            "id": str(entry.get("id") or "").strip(),
+            "name": (str(entry.get("name") or "").strip() or folder)[:200],
+            "description": str(entry.get("description") or "").strip()[:1000],
+            "folder": folder,
+        })
+
+    infos = [i for i in zf.infolist() if i.filename != MANIFEST]
+    if len(infos) > MAX_IMPORT_FILES:
+        raise BackupError(f"Backupen har för många poster ({len(infos)}).")
+    total = sum(i.file_size for i in infos)
+    if total > MAX_IMPORT_BYTES:
+        raise BackupError("Backupen är större än vad som tillåts att importera.")
+    groups_root = (ROOT / "Groups").resolve()
+    if total + FREE_SPACE_MARGIN > free_space(groups_root):
+        raise BackupError("Det finns inte tillräckligt med diskutrymme för importen.")
+
+    resolved: dict[str, dict] = {}
+    conn = get_db()
+    try:
+        for spec in group_specs:
+            orig_id = spec["id"]
+            existing = get_accessible_group(orig_id, username, role) if orig_id else None
+            if existing:
+                gid = existing["id"]
+                gname = existing["name"]
+                created = False
+            else:
+                gid = str(uuid.uuid4())
+                gname = spec["name"]
+                now = time.time()
+                conn.execute(
+                    "INSERT INTO groups (id, name, description, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (gid, gname, spec["description"], username, now),
+                )
+                conn.execute(
+                    "INSERT INTO group_members (group_id, username, role, joined_at) VALUES (?, ?, ?, ?)",
+                    (gid, username, "owner", now),
+                )
+                conn.commit()
+                created = True
+            gdir = group_dir(gid)
+            gdir.mkdir(parents=True, exist_ok=True)
+            resolved[spec["folder"]] = {
+                "id": gid,
+                "name": gname,
+                "dir": gdir,
+                "created": created,
+                "files": 0,
+            }
+    finally:
+        conn.close()
+
+    result = {
+        "part": "groups",
+        "label": PART_LABELS["groups"],
+        "exported_by": manifest.get("exported_by"),
+        "target": f"Groups/{next(iter(resolved.values()))['id']}" if len(resolved) == 1 else "Groups",
+        "groups": [],
+        "imported": 0,
+        "renamed": 0,
+        "overwritten": 0,
+        "identical": 0,
+        "skipped": [],
+        "bytes": 0,
+    }
+    files = [i for i in infos if not i.is_dir()]
+    progress(phase="import", done=0, total=len(files))
+
+    def skip(name, why):
+        if len(result["skipped"]) < 200:
+            result["skipped"].append({"name": name, "reason": why})
+
+    # Skapa undermappar först så att även tomma mappar följer med.
+    for info in infos:
+        if not info.is_dir():
+            continue
+        if not info.filename.startswith(DATA_PREFIX):
+            continue
+        parts = _clean_parts(info.filename[len(DATA_PREFIX):].rstrip("/"))
+        if not parts or any(p.startswith(".") for p in parts):
+            continue
+        g = resolved.get(parts[0])
+        if not g or len(parts) < 2:
+            continue
+        d = g["dir"].joinpath(*parts[1:])
+        if _inside(d, g["dir"]) and not d.exists():
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+
+    done = 0
+    for info in files:
+        done += 1
+        if done % 25 == 0:
+            progress(phase="import", done=done, total=len(files))
+        name = info.filename
+        if not name.startswith(DATA_PREFIX):
+            skip(name, "ligger utanför data/")
+            continue
+        parts = _clean_parts(name[len(DATA_PREFIX):])
+        if not parts:
+            skip(name, "otillåten sökväg")
+            continue
+        if any(p.startswith(".") for p in parts):
+            skip(name, "dold fil")
+            continue
+        if stat.S_ISLNK(info.external_attr >> 16):
+            skip(name, "symbolisk länk")
+            continue
+        if len(parts) < 2:
+            skip(name, "ligger utanför gruppmapp")
+            continue
+        g = resolved.get(parts[0])
+        if not g:
+            skip(name, "tillhör ingen grupp i backupen")
+            continue
+
+        rel_parts = parts[1:]
+        gdir = g["dir"]
+        dest = gdir.joinpath(*rel_parts)
+        if not _inside(dest.parent, gdir):
+            skip(name, "otillåten sökväg")
+            continue
+
+        # Delade att-göra-listor och Kanban-tavlor behöver namnsäkra kopior vid krock.
+        restricted = len(rel_parts) == 2 and rel_parts[0] in HOME_RESERVED
+        if dest.exists() or dest.is_symlink():
+            if dest.is_symlink() or not dest.is_file():
+                dest = _unique_name(dest, restricted)
+                result["renamed"] += 1
+            elif _same_content(dest, zf, info):
+                result["identical"] += 1
+                continue
+            elif mode == "overwrite":
+                _save_version(dest)
+                result["overwritten"] += 1
+            else:
+                dest = _unique_name(dest, restricted)
+                result["renamed"] += 1
+
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            skip(name, "en fil med samma namn som mappen finns redan")
+            continue
+        if not _inside(dest.parent, gdir):
+            skip(name, "otillåten sökväg")
+            continue
+
+        tmp = dest.parent / f".import-{secrets.token_hex(6)}"
+        try:
+            with zf.open(info) as src, open(tmp, "wb") as out:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+            ts = time.mktime(info.date_time + (0, 0, -1))
+            os.utime(tmp, (ts, ts))
+            os.replace(tmp, dest)
+        except Exception as e:
+            tmp.unlink(missing_ok=True)
+            skip(name, f"kunde inte skrivas ({e.__class__.__name__})")
+            continue
+        result["imported"] += 1
+        result["bytes"] += info.file_size
+        g["files"] += 1
+
+    try:
+        import search_index
+        for g in resolved.values():
+            search_index.reindex_path(g["dir"])
+    except Exception:
+        logging.debug("Backup: kunde inte uppdatera sökindex efter gruppimport")
+
+    result["groups"] = [
+        {"id": g["id"], "name": g["name"], "created": g["created"], "files": g["files"]}
+        for g in resolved.values()
+    ]
+    progress(phase="import", done=len(files), total=len(files))
+    return result
+
+
+def import_part(archive: Path, username: str, mode: str, progress=lambda **kw: None, role: str = "read-write") -> dict:
+    """Importerar en dels zip till den inloggade användarens hemmapp eller grupper.
 
     mode: "rename"    – befintliga filer behålls, importerade får nytt namn
           "overwrite" – befintliga skrivs över (gamla versionen sparas i historiken)
@@ -469,6 +835,8 @@ def import_part(archive: Path, username: str, mode: str, progress=lambda **kw: N
     with zf:
         manifest = read_manifest_zip(zf)
         part = manifest["part"]
+        if part == "groups":
+            return _import_groups(zf, manifest, username, role, mode, progress)
         target = part_target(part, username)
         target.mkdir(parents=True, exist_ok=True)
         restricted = part in ("todo", "kanban")

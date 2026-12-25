@@ -59,7 +59,7 @@ Admin ser en notis i webbappen när en ny version finns (se *Integritet* nedan).
 
 ### Backup
 
-Under **💾 Backup** i webbappen kan varje användare exportera sina filer, att-göra-listor och Kanban-tavlor. Admin kan också ta en fullständig backup av hela instansen och återställa den i en ny, tom instans. Du kan även säkerhetskopiera mappen `./data` direkt.
+Under **💾 Backup** i webbappen kan varje användare exportera sina filer, att-göra-listor, Kanban-tavlor och grupper. Admin kan också ta en fullständig backup av hela instansen och återställa den i en ny, tom instans. Du kan även säkerhetskopiera mappen `./data` direkt.
 
 ### Inloggning med kod via e-post
 

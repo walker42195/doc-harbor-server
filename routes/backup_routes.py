@@ -20,11 +20,13 @@ def _can_write():
 @requires_auth
 def backup_view():
     empty, reason = (backup.instance_is_empty() if request.user_role == "admin" else (False, ""))
+    groups = backup.accessible_groups(request.username, request.user_role)
     return render_template(
         "backup.html",
         is_admin=request.user_role == "admin",
         can_write=_can_write(),
         home_rel=str(backup.user_home(request.username).relative_to(backup.ROOT)),
+        groups=groups,
         restore_allowed=empty,
         restore_reason=reason,
         chunk_size=backup.UPLOAD_CHUNK_BYTES,
@@ -45,8 +47,24 @@ def export_part(part):
         return _err("Okänd del", 404)
     username, role = request.username, request.user_role
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
-    name = f"doc-harbor_{part}_{backup.safe_username(username)}_{stamp}.zip"
-    gen = backup.stream_archive(lambda f: backup.write_part_zip(f, part, username, role))
+    group_id = None
+    if part == "groups":
+        group_id = (request.args.get("group") or "").strip() or None
+        if group_id:
+            if not backup.GROUP_ID_RE.match(group_id):
+                return _err("Ogiltigt grupp-id.", 400)
+            grp = backup.get_accessible_group(group_id, username, role)
+            if not grp:
+                if backup.group_exists(group_id):
+                    return _err("Du har inte behörighet till den gruppen.", 403)
+                return _err("Gruppen finns inte.", 404)
+            slug = backup.safe_username(grp["name"]).strip("_") or "grupp"
+            name = f"doc-harbor_group_{slug}_{stamp}.zip"
+        else:
+            name = f"doc-harbor_groups_{backup.safe_username(username)}_{stamp}.zip"
+    else:
+        name = f"doc-harbor_{part}_{backup.safe_username(username)}_{stamp}.zip"
+    gen = backup.stream_archive(lambda f: backup.write_part_zip(f, part, username, role, group_id=group_id))
     return _download(gen, name, "application/zip")
 
 
@@ -123,6 +141,7 @@ def import_part():
     if not _can_write():
         return _err("Du har bara läsbehörighet.", 403)
     username = request.username
+    role = request.user_role
     data = request.get_json(silent=True) or request.form
     mode = data.get("mode", "rename")
     try:
@@ -132,7 +151,7 @@ def import_part():
 
     def job(progress):
         try:
-            return backup.import_part(archive, username, mode, progress)
+            return backup.import_part(archive, username, mode, progress, role=role)
         finally:
             backup.discard_upload(username, upload_id)
 

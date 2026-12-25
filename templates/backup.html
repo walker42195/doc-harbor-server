@@ -10,6 +10,7 @@
   .bk-part { border: 1px solid var(--border); border-radius: 8px; padding: 1rem; display: flex; flex-direction: column; gap: 0.5rem; }
   .bk-part h3 { font-size: 0.98rem; }
   .bk-part p { font-size: 0.83rem; color: var(--text-muted); flex-grow: 1; }
+  .bk-part select { width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 0.85rem; }
   .bk-part .btn { justify-content: center; }
   .bk-note { font-size: 0.83rem; padding: 0.7rem 0.9rem; border-radius: 6px; background: var(--active-bg); border: 1px solid var(--border); margin-bottom: 1rem; }
   .bk-warn { background: #fff8c5; border-color: rgba(154,103,0,0.25); color: #6b4f00; }
@@ -59,14 +60,30 @@
         <p>Alla dina Kanban-tavlor.</p>
         <a class="btn btn-primary" href="/api/backup/export/kanban">Exportera Kanban</a>
       </div>
+      <div class="bk-part">
+        <h3>👥 Grupper</h3>
+        {% if groups %}
+          <p>Filer, mappar, att-göra-listor, Kanban-tavlor och tidsscheman i {% if is_admin %}alla grupper{% else %}dina grupper{% endif %} eller en vald grupp. Versionshistorik och dolda filer ingår inte.</p>
+          <select id="exp-group" aria-label="Välj grupp att exportera">
+            <option value="">{% if is_admin %}Alla grupper{% else %}Alla mina grupper{% endif %} ({{ groups|length }} st)</option>
+            {% for g in groups %}
+            <option value="{{ g.id }}">{{ g.name }}</option>
+            {% endfor %}
+          </select>
+          <a class="btn btn-primary" id="exp-group-btn" href="/api/backup/export/groups">Exportera grupper</a>
+        {% else %}
+          <p>{% if is_admin %}Det finns inga grupper att exportera ännu.{% else %}Du är inte med i någon grupp ännu.{% endif %}</p>
+          <button class="btn btn-primary" type="button" disabled>Exportera grupper</button>
+        {% endif %}
+      </div>
     </div>
   </div>
 
   <div class="bk-card">
     <h2>📥 Importera</h2>
-    <p class="lead">Läs in en exporterad .zip-fil. Vilken del det är (filer, att-göra eller Kanban) avgörs av filen.</p>
+    <p class="lead">Läs in en exporterad .zip-fil. Vilken del det är (filer, att-göra, Kanban eller grupper) avgörs av filen.</p>
     <div class="bk-note">
-      Allt du importerar hamnar under <strong>ditt eget konto</strong> (<code>{{ home_rel }}</code>), oavsett vem som exporterade det. Import kan aldrig skriva någon annanstans.
+      Personliga backuper (filer, att-göra och Kanban) hamnar alltid under <strong>ditt eget konto</strong> (<code>{{ home_rel }}</code>), oavsett vem som exporterade det. Gruppbackuper läses in i den befintliga gruppen om du är medlem{% if is_admin %} (eller admin){% endif %}; annars skapas en ny grupp med dig som ägare.
     </div>
     {% if can_write %}
       <div class="bk-row">
@@ -193,6 +210,21 @@ async function waitForJob(jobId, u, phases) {
   }
 }
 
+const expGroupSel = document.getElementById('exp-group');
+const expGroupBtn = document.getElementById('exp-group-btn');
+if (expGroupSel && expGroupBtn) {
+  expGroupSel.addEventListener('change', () => {
+    const gid = expGroupSel.value;
+    if (gid) {
+      expGroupBtn.href = '/api/backup/export/groups?group=' + encodeURIComponent(gid);
+      expGroupBtn.textContent = 'Exportera grupp';
+    } else {
+      expGroupBtn.href = '/api/backup/export/groups';
+      expGroupBtn.textContent = 'Exportera grupper';
+    }
+  });
+}
+
 const impBtn = document.getElementById('imp-start');
 if (impBtn) impBtn.addEventListener('click', async () => {
   const file = document.getElementById('imp-file').files[0];
@@ -209,8 +241,15 @@ if (impBtn) impBtn.addEventListener('click', async () => {
                                  { 'Content-Type': 'application/json' });
     const r = await waitForJob(job_id, u, { import: 'Importerar' });
     u.set(100, 'Klart');
-    let html = `<strong>${esc(r.label)} importerade till <code>${esc(r.target)}</code></strong><ul>`
-      + `<li>${r.imported} filer importerade (${fmtBytes(r.bytes)})</li>`;
+    let html;
+    if (r.part === 'groups' && Array.isArray(r.groups)) {
+      html = `<strong>${esc(r.label)} importerade (${r.groups.length} ${r.groups.length === 1 ? 'grupp' : 'grupper'})</strong><ul>`
+        + r.groups.map(g => `<li><a href="/browse/Groups/${encodeURIComponent(g.id)}">${esc(g.name)}</a> (${g.created ? 'ny grupp' : 'befintlig grupp'}, ${g.files} filer)</li>`).join('')
+        + `<li>Totalt ${r.imported} filer importerade (${fmtBytes(r.bytes)})</li>`;
+    } else {
+      html = `<strong>${esc(r.label)} importerade till <code>${esc(r.target)}</code></strong><ul>`
+        + `<li>${r.imported} filer importerade (${fmtBytes(r.bytes)})</li>`;
+    }
     if (r.renamed) html += `<li>${r.renamed} fick nytt namn eftersom namnet redan fanns</li>`;
     if (r.overwritten) html += `<li>${r.overwritten} ersatte befintliga filer (gamla versionen finns i historiken)</li>`;
     if (r.identical) html += `<li>${r.identical} fanns redan med exakt samma innehåll</li>`;
