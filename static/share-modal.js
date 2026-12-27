@@ -58,6 +58,10 @@
       .dh-share-badges { display:flex; flex-wrap:wrap; gap:0.35rem; margin-top:0.2rem; font-size:0.74rem; color:var(--text-muted); }
       .dh-share-badge { background:var(--surface); border:1px solid var(--border); border-radius:4px; padding:0.05rem 0.35rem; }
       .dh-share-badge.inactive { color:#cf222e; border-color:#cf222e; }
+      .dh-share-toggle { background:var(--surface); border:1px solid var(--border); border-radius:999px; padding:0.08rem 0.45rem; font-size:0.73rem; font-weight:600; color:var(--text-muted); cursor:pointer; }
+      .dh-share-toggle:hover:not(:disabled) { border-color:var(--accent); color:var(--text); }
+      .dh-share-toggle.on { color:#0969da; border-color:#0969da; background:rgba(9,105,218,0.12); }
+      html.dark .dh-share-toggle.on { color:#58a6ff; border-color:#58a6ff; background:rgba(88,166,255,0.18); }
       .dh-share-btns { display:flex; gap:0.3rem; flex-shrink:0; }
       .dh-share-err { color:#cf222e; font-size:0.82rem; margin-top:0.4rem; }
     `;
@@ -184,6 +188,7 @@
           ? '<span class="dh-share-badge inactive">Utgången</span>'
           : (s.exhausted ? '<span class="dh-share-badge inactive">Förbrukad</span>' : '<span class="dh-share-badge">Aktiv</span>');
         const views = s.max_views ? `${s.view_count}/${s.max_views} visn.` : `${s.view_count} visn.`;
+        const canEdit = typeof s.can_edit === 'boolean' ? s.can_edit : isEditableRel(s.rel, s.is_dir);
         item.innerHTML = `
           <div class="dh-share-meta">
             <div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.label || s.token.slice(0, 12) + '…')}</div>
@@ -192,8 +197,8 @@
               <span class="dh-share-badge">⏱ ${esc(fmtDate(s.expires_at))}</span>
               <span class="dh-share-badge">👁 ${esc(views)}</span>
               ${s.has_password ? '<span class="dh-share-badge">🔒 Lösenord</span>' : ''}
-              ${s.allow_edit ? '<span class="dh-share-badge">✏️ Redigering</span>' : ''}
-              ${s.allow_upload ? '<span class="dh-share-badge">📤 Uppladdning</span>' : ''}
+              ${canEdit ? `<button type="button" class="dh-share-toggle${s.allow_edit ? ' on' : ''}" data-toggle="allow_edit" aria-pressed="${s.allow_edit ? 'true' : 'false'}" title="Klicka för att slå på/av redigering">✏️ Redigering</button>` : ''}
+              ${s.is_dir ? `<button type="button" class="dh-share-toggle${s.allow_upload ? ' on' : ''}" data-toggle="allow_upload" aria-pressed="${s.allow_upload ? 'true' : 'false'}" title="Klicka för att slå på/av uppladdning">📤 Uppladdning</button>` : ''}
             </div>
           </div>
           <div class="dh-share-btns">
@@ -201,6 +206,32 @@
             <button type="button" class="btn" data-del style="color:#cf222e;border-color:#cf222e;">Återkalla</button>
           </div>
         `;
+        item.querySelectorAll('[data-toggle]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const field = btn.getAttribute('data-toggle');
+            const errEl = document.getElementById('dh-share-err');
+            if (errEl) errEl.textContent = '';
+            btn.disabled = true;
+            try {
+              const r = await fetch('/api/shares/' + s.id, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ [field]: !s[field] }),
+              });
+              const d = await r.json();
+              if (!r.ok || !d.success) throw new Error(d.error || 'Kunde inte uppdatera rättighet.');
+              s.allow_edit = Boolean(d.share.allow_edit);
+              s.allow_upload = Boolean(d.share.allow_upload);
+              const on = Boolean(s[field]);
+              btn.classList.toggle('on', on);
+              btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+            } catch (err) {
+              if (errEl) errEl.textContent = err.message || 'Kunde inte uppdatera rättighet.';
+            } finally {
+              btn.disabled = false;
+            }
+          });
+        });
         item.querySelector('[data-copy]').addEventListener('click', (e) => copyText(s.url, e.currentTarget));
         item.querySelector('[data-del]').addEventListener('click', async () => {
           if (!confirm('Återkalla den här delningslänken?')) return;

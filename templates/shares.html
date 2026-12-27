@@ -11,6 +11,12 @@
 .badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600; border: 1px solid var(--border); background: var(--bg); }
 .badge-ok { color: #1a7f37; border-color: #1a7f37; background: rgba(26,127,55,0.1); }
 .badge-bad { color: #cf222e; border-color: #cf222e; background: rgba(207,34,46,0.1); }
+.perm-group { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.perm-toggle { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600; border: 1px solid var(--border); background: var(--bg); color: var(--text-muted); cursor: pointer; transition: all 0.12s; white-space: nowrap; }
+.perm-toggle:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+.perm-toggle.on { color: #0969da; border-color: #0969da; background: rgba(9,105,218,0.12); }
+html.dark .perm-toggle.on { color: #58a6ff; border-color: #58a6ff; background: rgba(88,166,255,0.18); }
+.perm-toggle:disabled { opacity: 0.55; cursor: default; }
 .empty-msg { padding: 2.5rem; text-align: center; color: var(--text-muted); }
 {% endblock %}
 
@@ -33,6 +39,7 @@
       <tr>
         <th>Objekt</th>
         <th>Etikett</th>
+        <th>Rättigheter</th>
         <th>Status</th>
         <th>Visningar</th>
         <th>Går ut</th>
@@ -41,13 +48,14 @@
       </tr>
     </thead>
     <tbody id="shares-tbody">
-      <tr><td colspan="7" class="empty-msg">Laddar...</td></tr>
+      <tr><td colspan="8" class="empty-msg">Laddar...</td></tr>
     </tbody>
   </table>
 </div>
 
 <script>
 const IS_ADMIN = {{ (request.user_role == 'admin') | tojson }};
+const CAN_MODIFY = {{ (request.user_role != 'read-only') | tojson }};
 
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -70,6 +78,31 @@ async function revokeShare(id) {
   loadAllShares();
 }
 
+async function togglePerm(share, field, btn) {
+  const nextVal = !share[field];
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/shares/' + share.id, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ [field]: nextVal }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Kunde inte uppdatera rättighet.');
+    }
+    share.allow_edit = Boolean(data.share.allow_edit);
+    share.allow_upload = Boolean(data.share.allow_upload);
+    const active = Boolean(share[field]);
+    btn.classList.toggle('on', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  } catch (err) {
+    alert(err.message || 'Kunde inte uppdatera rättighet.');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function loadAllShares() {
   const allCb = document.getElementById('show-all-shares');
   const qs = (allCb && allCb.checked) ? '?all=1' : '';
@@ -79,7 +112,7 @@ async function loadAllShares() {
     const data = await res.json();
     const shares = data.shares || [];
     if (!shares.length) {
-      tbody.innerHTML = '<tr><td colspan="7" class="empty-msg">Inga delningslänkar skapade ännu. Öppna en fil eller högerklicka i en mapp och välj "Dela länk".</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="empty-msg">Inga delningslänkar skapade ännu. Öppna en fil eller högerklicka i en mapp och välj "Dela länk".</td></tr>';
       return;
     }
     tbody.innerHTML = '';
@@ -89,13 +122,22 @@ async function loadAllShares() {
         ? '<span class="badge badge-bad">Utgången</span>'
         : (s.exhausted ? '<span class="badge badge-bad">Förbrukad</span>' : '<span class="badge badge-ok">Aktiv</span>');
       const lock = s.has_password ? ' 🔒' : '';
-      const editBadge = s.allow_edit ? ' <span class="badge">✏️ Redigering</span>' : '';
-      const upBadge = s.allow_upload ? ' <span class="badge">📤 Uppladdning</span>' : '';
       const views = s.max_views ? `${s.view_count} / ${s.max_views}` : String(s.view_count);
       const browseUrl = '/browse/' + s.rel.split('/').map(encodeURIComponent).join('/');
+      const permParts = [];
+      if (s.can_edit) {
+        permParts.push(`<button type="button" class="perm-toggle${s.allow_edit ? ' on' : ''}" data-toggle="allow_edit" aria-pressed="${s.allow_edit ? 'true' : 'false'}" title="Slå på eller av redigering"${CAN_MODIFY ? '' : ' disabled'}>✏️ Redigering</button>`);
+      }
+      if (s.is_dir) {
+        permParts.push(`<button type="button" class="perm-toggle${s.allow_upload ? ' on' : ''}" data-toggle="allow_upload" aria-pressed="${s.allow_upload ? 'true' : 'false'}" title="Slå på eller av uppladdning"${CAN_MODIFY ? '' : ' disabled'}>📤 Uppladdning</button>`);
+      }
+      if (!permParts.length) {
+        permParts.push('<span class="badge">Skrivskyddad</span>');
+      }
       tr.innerHTML = `
-        <td><a href="${browseUrl}" style="color:var(--accent);text-decoration:none;font-weight:500;">${s.is_dir ? '📁' : '📄'} ${esc(s.name)}</a>${lock}${editBadge}${upBadge}<div style="font-size:0.74rem;color:var(--text-muted);">${esc(s.rel)}</div></td>
+        <td><a href="${browseUrl}" style="color:var(--accent);text-decoration:none;font-weight:500;">${s.is_dir ? '📁' : '📄'} ${esc(s.name)}</a>${lock}<div style="font-size:0.74rem;color:var(--text-muted);">${esc(s.rel)}</div></td>
         <td>${esc(s.label || '—')}</td>
+        <td><div class="perm-group">${permParts.join('')}</div></td>
         <td>${status}</td>
         <td>${esc(views)}</td>
         <td>${esc(fmtTs(s.expires_at))}</td>
@@ -106,12 +148,15 @@ async function loadAllShares() {
           <button type="button" class="btn" data-del style="font-size:0.78rem;padding:0.22rem 0.55rem;color:#cf222e;border-color:#cf222e;">Återkalla</button>
         </td>
       `;
+      tr.querySelectorAll('[data-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => togglePerm(s, btn.getAttribute('data-toggle'), btn));
+      });
       tr.querySelector('[data-copy]').addEventListener('click', (e) => copyUrl(s.url, e.currentTarget));
       tr.querySelector('[data-del]').addEventListener('click', () => revokeShare(s.id));
       tbody.appendChild(tr);
     });
   } catch (e) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-msg">Kunde inte ladda delningar.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-msg">Kunde inte ladda delningar.</td></tr>';
   }
 }
 

@@ -145,6 +145,13 @@ def _is_editable_file(path: Path) -> bool:
     return path.is_file() and (path.suffix.lower() in TEXT_EXTENSIONS or path.suffix == "")
 
 
+def _is_editable_rel(rel: str, is_dir: bool) -> bool:
+    if is_dir:
+        return True
+    suffix = Path(rel).suffix.lower()
+    return suffix in TEXT_EXTENSIONS or suffix == ""
+
+
 def _public_base_url() -> str:
     return (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/") or request.url_root.rstrip("/")
 
@@ -192,15 +199,18 @@ def _serialize_share(row) -> dict:
     base = _public_base_url()
     allow_upload = bool(row["allow_upload"]) if "allow_upload" in row.keys() else False
     allow_edit = bool(row["allow_edit"]) if "allow_edit" in row.keys() else False
+    is_dir = bool(row["is_dir"])
+    can_edit = _is_editable_rel(row["rel"], is_dir)
     return {
         "id": row["id"],
         "token": row["token"],
         "url": f"{base}/s/{row['token']}",
         "rel": row["rel"],
         "name": row["rel"].rsplit("/", 1)[-1] if row["rel"] else "doc-harbor",
-        "is_dir": bool(row["is_dir"]),
-        "allow_upload": allow_upload and bool(row["is_dir"]),
-        "allow_edit": allow_edit,
+        "is_dir": is_dir,
+        "can_edit": can_edit,
+        "allow_upload": allow_upload and is_dir,
+        "allow_edit": allow_edit and can_edit,
         "created_by": row["created_by"],
         "created_at": row["created_at"],
         "expires_at": expires_at,
@@ -350,6 +360,53 @@ def api_create_share():
         "email_to": recipient_email or None,
         "email_error": email_error,
     }), 201
+
+
+@bp.route("/api/shares/<int:share_id>", methods=["PATCH"])
+@requires_auth
+def api_update_share(share_id: int):
+    if not public_shares_enabled():
+        return jsonify({"error": "Publika delningslänkar är avstängda på servern."}), 403
+    if request.user_role == "read-only":
+        return jsonify({"error": "Behörighet saknas för att ändra delningslänkar."}), 403
+
+    data = request.get_json(silent=True) or {}
+    conn = get_db()
+    row = conn.execute("SELECT * FROM share_links WHERE id = ?", (share_id,)).fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"error": "Delningslänken hittades inte."}), 404
+    if row["created_by"] != request.username and request.user_role != "admin":
+        conn.close()
+        return jsonify({"error": "Behörighet saknas."}), 403
+
+    is_dir = bool(row["is_dir"])
+    can_edit = _is_editable_rel(row["rel"], is_dir)
+    new_upload = bool(row["allow_upload"]) if "allow_upload" in row.keys() else False
+    new_edit = bool(row["allow_edit"]) if "allow_edit" in row.keys() else False
+
+    if "allow_upload" in data:
+        want_upload = bool(data["allow_upload"])
+        if want_upload and not is_dir:
+            conn.close()
+            return jsonify({"error": "Uppladdning stöds bara för delade mappar."}), 400
+        new_upload = want_upload
+
+    if "allow_edit" in data:
+        want_edit = bool(data["allow_edit"])
+        if want_edit and not can_edit:
+            conn.close()
+            return jsonify({"error": "Den här filtypen kan inte redigeras i webbläsaren."}), 400
+        new_edit = want_edit
+
+    conn.execute(
+        "UPDATE share_links SET allow_upload = ?, allow_edit = ? WHERE id = ?",
+        (1 if new_upload else 0, 1 if new_edit else 0, share_id),
+    )
+    updated = conn.execute("SELECT * FROM share_links WHERE id = ?", (share_id,)).fetchone()
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "share": _serialize_share(updated)})
 
 
 @bp.route("/api/shares/<int:share_id>", methods=["DELETE"])
