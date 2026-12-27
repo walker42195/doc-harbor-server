@@ -91,7 +91,8 @@ def init_db():
             max_views INTEGER,
             view_count INTEGER NOT NULL DEFAULT 0,
             label TEXT DEFAULT '',
-            allow_upload INTEGER NOT NULL DEFAULT 0
+            allow_upload INTEGER NOT NULL DEFAULT 0,
+            allow_edit INTEGER NOT NULL DEFAULT 0
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_share_links_user ON share_links(created_by)")
@@ -161,6 +162,8 @@ def init_db():
     _add_column(conn, "users", "notify_email", "INTEGER NOT NULL DEFAULT 1")
     # 1 = mottagare med delningslänken får ladda upp filer i en delad mapp
     _add_column(conn, "share_links", "allow_upload", "INTEGER NOT NULL DEFAULT 0")
+    # 1 = mottagare med delningslänken får redigera befintliga textfiler
+    _add_column(conn, "share_links", "allow_edit", "INTEGER NOT NULL DEFAULT 0")
     conn.commit()
     conn.close()
 

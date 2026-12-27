@@ -6,6 +6,9 @@
   <meta name="robots" content="noindex, nofollow">
   <title>{{ filename or (share.name if share else 'Delad fil') }} — doc-harbor</title>
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}">
+  {% if state == 'edit' and file_ext == '.html' %}
+  <link href="{{ url_for('static', filename='vendor/quill/quill.snow.css') }}?v={{ app_version }}" rel="stylesheet">
+  {% endif %}
   <script>
     (function() {
       if ((localStorage.getItem('theme') || 'light') === 'dark') {
@@ -85,6 +88,38 @@
     .upload-status { font-size: 0.84rem; margin-top: 0.6rem; min-height: 1.2em; }
     .upload-status.ok { color: #1a7f37; font-weight: 600; }
     .upload-status.err { color: #cf222e; }
+    .saved-banner { background: rgba(26,127,55,0.12); border: 1px solid #1a7f37; color: #1a7f37; border-radius: 8px; padding: 0.55rem 0.9rem; margin-bottom: 0.9rem; font-size: 0.88rem; font-weight: 600; }
+    html.dark .saved-banner { color: #3fb950; border-color: #2ea043; background: rgba(46,160,67,0.16); }
+    main.edit-wide { max-width: 1320px; }
+    .edit-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.9rem; gap: 0.75rem; flex-wrap: wrap; }
+    .edit-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+    .shortcut-hint { font-size: 0.78rem; color: var(--text-muted); }
+    .shortcut-hint kbd { background: var(--bg); border: 1px solid var(--border); border-radius: 3px; padding: 0.08rem 0.38rem; font-size: 0.76rem; }
+    textarea.share-editor { display: block; width: 100%; min-height: calc(100vh - 13rem); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.88rem; line-height: 1.6; padding: 1rem 1.2rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); resize: vertical; outline: none; tab-size: 2; }
+    textarea.share-editor:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(9,105,218,0.15); }
+    .md-toolbar { display: flex; flex-wrap: wrap; gap: 0.25rem; background: var(--bg); border: 1px solid var(--border); border-radius: 8px 8px 0 0; padding: 0.4rem 0.55rem; }
+    .md-toolbar button { background: var(--surface); border: 1px solid var(--border); border-radius: 5px; padding: 0.22rem 0.5rem; font-size: 0.8rem; cursor: pointer; color: var(--text); line-height: 1.4; white-space: nowrap; }
+    .md-toolbar button:hover { background: var(--hover-bg); border-color: var(--accent); color: var(--accent); }
+    .md-toolbar .sep { width: 1px; background: var(--border); margin: 0.15rem 0.1rem; align-self: stretch; }
+    .md-tabs { display: flex; gap: 0.5rem; border-bottom: 1px solid var(--border); margin-bottom: 0.75rem; }
+    .tab-btn { background: none; border: none; border-bottom: 2px solid transparent; color: var(--text-muted); font-size: 0.88rem; font-weight: 500; padding: 0.45rem 0.7rem; cursor: pointer; margin-bottom: -1px; }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+    .md-editor-container { display: flex; flex-direction: column; min-height: calc(100vh - 15rem); }
+    .md-editor-container.split { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: stretch; }
+    .md-editor-container.split #pane-write, .md-editor-container.split #pane-preview { display: flex !important; }
+    .md-editor-container.split .md-preview { max-height: calc(100vh - 15rem); }
+    @media (max-width: 960px) { #tab-split { display: none; } .md-editor-container.split { display: flex; flex-direction: column; } }
+    .md-pane { display: flex; flex-direction: column; flex-grow: 1; min-width: 0; }
+    .md-pane textarea.share-editor { border-radius: 0 0 8px 8px; border-top: none; min-height: calc(100vh - 18rem); flex-grow: 1; }
+    .md-preview { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.35rem 1.75rem; overflow-y: auto; flex-grow: 1; min-height: calc(100vh - 15rem); }
+    .ql-editor { min-height: calc(100vh - 16rem); font-size: 1rem; line-height: 1.7; }
+    .ql-toolbar.ql-snow { border-radius: 8px 8px 0 0; border-color: var(--border); background: var(--bg); }
+    .ql-container.ql-snow { border-radius: 0 0 8px 8px; border-color: var(--border); background: var(--surface); color: var(--text); }
+    html.dark .ql-stroke { stroke: var(--text); }
+    html.dark .ql-fill { fill: var(--text); }
+    html.dark .ql-picker-label { color: var(--text); }
+    html.dark .ql-picker-options { background: var(--surface); border-color: var(--border); }
     footer { padding: 0.7rem; text-align: center; font-size: 0.78rem; color: var(--text-muted); border-top: 1px solid var(--border); background: var(--surface); }
     {% if pygments_css %}{{ pygments_css }}{% endif %}
   </style>
@@ -96,12 +131,19 @@
         <img src="{{ url_for('static', filename='favicon.png') }}" alt="">
         doc-harbor
       </span>
-      <span class="share-pill">{{ 'Delad mapp (uppladdning tillåten)' if share and share.allow_upload else 'Delad länk (skrivskyddad)' }}</span>
+      <span class="share-pill">
+        {%- if share and share.allow_edit and share.allow_upload -%}Delad mapp (redigering &amp; uppladdning)
+        {%- elif share and share.allow_edit and share.is_dir -%}Delad mapp (redigering tillåten)
+        {%- elif share and share.allow_edit -%}Delad fil (redigering tillåten)
+        {%- elif share and share.allow_upload -%}Delad mapp (uppladdning tillåten)
+        {%- else -%}Delad länk (skrivskyddad)
+        {%- endif -%}
+      </span>
     </div>
     <button type="button" class="btn" style="background:none;color:#c9d1d9;border-color:#30363d;" onclick="toggleShareTheme()">🌓 Tema</button>
   </header>
 
-  <main>
+  <main class="{{ 'edit-wide' if state == 'edit' else '' }}">
     {% if state == 'expired' %}
       <div class="card center-card">
         <h2>⏱ Delningslänken har gått ut</h2>
@@ -151,14 +193,15 @@
       {% endif %}
       <table class="dir-table">
         <thead>
-          <tr><th>Namn</th><th style="text-align:right;width:110px;">Storlek</th><th style="text-align:right;width:110px;">Åtgärd</th></tr>
+          <tr><th>Namn</th><th style="text-align:right;width:110px;">Storlek</th><th style="text-align:right;width:{{ '195px' if share and share.allow_edit else '110px' }};">Åtgärd</th></tr>
         </thead>
         <tbody id="share-dir-tbody">
           {% for e in entries %}
           <tr>
             <td><a href="{{ e.url }}">{{ '📁' if e.is_dir else '📄' }} {{ e.name }}</a></td>
             <td style="text-align:right;color:var(--text-muted);">{{ e.size_fmt }}</td>
-            <td style="text-align:right;">
+            <td style="text-align:right;white-space:nowrap;">
+              {% if e.edit_url %}<a class="btn" style="padding:0.2rem 0.55rem;font-size:0.78rem;margin-right:0.25rem;" href="{{ e.edit_url }}">✏️ Redigera</a>{% endif %}
               {% if e.download_url %}<a class="btn" style="padding:0.2rem 0.55rem;font-size:0.78rem;" href="{{ e.download_url }}">⬇ Ladda ner</a>{% endif %}
             </td>
           </tr>
@@ -202,10 +245,11 @@
               if (emptyRow) emptyRow.remove();
               (data.uploaded || []).forEach(u => {
                 const tr = document.createElement('tr');
+                const editBtn = u.edit_url ? `<a class="btn" style="padding:0.2rem 0.55rem;font-size:0.78rem;margin-right:0.25rem;" href="${esc(u.edit_url)}">✏️ Redigera</a>` : '';
                 tr.innerHTML = `
                   <td><a href="${esc(u.url)}">📄 ${esc(u.name)}</a></td>
                   <td style="text-align:right;color:var(--text-muted);">${esc(u.size_fmt)}</td>
-                  <td style="text-align:right;"><a class="btn" style="padding:0.2rem 0.55rem;font-size:0.78rem;" href="${esc(u.download_url)}">⬇ Ladda ner</a></td>
+                  <td style="text-align:right;white-space:nowrap;">${editBtn}<a class="btn" style="padding:0.2rem 0.55rem;font-size:0.78rem;" href="${esc(u.download_url)}">⬇ Ladda ner</a></td>
                 `;
                 tbody.appendChild(tr);
               });
@@ -235,6 +279,9 @@
       </script>
       {% endif %}
     {% elif state == 'file' %}
+      {% if saved %}
+      <div class="saved-banner">✓ Ändringarna sparades.</div>
+      {% endif %}
       <div class="top-bar">
         <div>
           {% if crumbs %}
@@ -250,7 +297,8 @@
           <span style="font-size:0.8rem;color:var(--text-muted);margin-left:0.5rem;">{{ size_fmt }}</span>
         </div>
         <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
-          <a class="btn btn-primary" href="{{ download_url }}">⬇ Ladda ner</a>
+          {% if edit_url %}<a class="btn btn-primary" href="{{ edit_url }}">✏️ Redigera</a>{% endif %}
+          <a class="btn {{ '' if edit_url else 'btn-primary' }}" href="{{ download_url }}">⬇ Ladda ner</a>
           {% if up_url %}<a class="btn" href="{{ up_url }}">← Tillbaka</a>{% endif %}
         </div>
       </div>
@@ -283,6 +331,246 @@
           <p>Förhandsgranskning stöds inte för den här filtypen ({{ size_fmt }}).</p>
           <a class="btn btn-primary" href="{{ download_url }}">⬇ Ladda ner filen</a>
         </div>
+      {% endif %}
+    {% elif state == 'edit' %}
+      <form method="POST" action="{{ save_url }}" id="share-edit-form">
+        <div class="edit-header">
+          <div>
+            {% if crumbs %}
+            <div class="crumbs" style="margin-bottom:0.2rem;">
+              {% for name, href in crumbs %}
+                {% if not loop.first %}<span>/</span>{% endif %}
+                {% if not loop.last %}<a href="{{ href }}">{{ name }}</a>{% else %}<strong>{{ name }}</strong>{% endif %}
+              {% endfor %}
+            </div>
+            {% endif %}
+            <span style="font-size:0.92rem;color:var(--text-muted);">✏️ Redigerar <strong style="color:var(--text);">{{ filename }}</strong></span>
+          </div>
+          <div class="edit-actions">
+            <span class="shortcut-hint"><kbd>Ctrl</kbd>+<kbd>S</kbd> för att spara</span>
+            <button type="submit" class="btn btn-primary" id="share-save-btn">💾 Spara</button>
+            <a class="btn" href="{{ view_url }}">Avbryt</a>
+          </div>
+        </div>
+
+        {% if file_ext == '.html' %}
+        <input type="hidden" name="content" id="share-quill-hidden">
+        <div id="share-quill-editor"></div>
+        {% elif file_ext == '.md' %}
+        <div class="md-tabs">
+          <button type="button" class="tab-btn" id="tab-write" onclick="switchShareMdTab('write')">Skriv</button>
+          <button type="button" class="tab-btn active" id="tab-split" onclick="switchShareMdTab('split')">Delad vy</button>
+          <button type="button" class="tab-btn" id="tab-preview" onclick="switchShareMdTab('preview')">Förhandsgranska</button>
+        </div>
+        <div class="md-editor-container" id="share-md-container">
+          <div id="pane-write" class="md-pane">
+            <div class="md-toolbar">
+              <button type="button" onclick="wrapShareMd('**','**','fetstil')" title="Fetstil (Ctrl+B)"><b>B</b></button>
+              <button type="button" onclick="wrapShareMd('*','*','kursiv')" title="Kursiv (Ctrl+I)"><i>I</i></button>
+              <button type="button" onclick="wrapShareMd('~~','~~','genomstrykning')" title="Genomstrykning"><s>S</s></button>
+              <div class="sep"></div>
+              <button type="button" onclick="prefixShareMd('# ')" title="Rubrik 1">H1</button>
+              <button type="button" onclick="prefixShareMd('## ')" title="Rubrik 2">H2</button>
+              <button type="button" onclick="prefixShareMd('### ')" title="Rubrik 3">H3</button>
+              <div class="sep"></div>
+              <button type="button" onclick="prefixShareMd('- ')" title="Punktlista">&bull; Lista</button>
+              <button type="button" onclick="prefixShareMd('- [ ] ')" title="Checklista">&#9744; Checklista</button>
+              <button type="button" onclick="prefixShareMd('1. ')" title="Numrerad lista">1. Lista</button>
+              <button type="button" onclick="prefixShareMd('> ')" title="Citat">&rsaquo; Citat</button>
+              <div class="sep"></div>
+              <button type="button" onclick="wrapShareMd('`','`','kod')" title="Infogad kod">`kod`</button>
+              <button type="button" onclick="wrapShareMd('```\n','\n```','kod här')" title="Kodblock">```block```</button>
+              <button type="button" onclick="insertShareLink()" title="Länk">🔗 Länk</button>
+              <button type="button" onclick="insertShareMd('\n---\n')" title="Horisontell linje">— Linje</button>
+            </div>
+            <textarea class="share-editor" name="content" id="share-md-source" spellcheck="true">{{ content }}</textarea>
+          </div>
+          <div id="pane-preview" class="md-pane" style="display:none;">
+            <div class="md-preview markdown-body" id="share-md-preview"></div>
+          </div>
+        </div>
+        {% else %}
+        <textarea class="share-editor" name="content" id="share-plain-source" spellcheck="false" autocomplete="off" autocorrect="off">{{ content }}</textarea>
+        {% endif %}
+      </form>
+
+      {% if file_ext == '.html' %}
+      <script src="{{ url_for('static', filename='vendor/quill/quill.min.js') }}?v={{ app_version }}"></script>
+      <script>
+        (function() {
+          var quill = new Quill('#share-quill-editor', {
+            theme: 'snow',
+            modules: {
+              toolbar: [
+                [{ header: [1, 2, 3, 4, false] }],
+                ['bold', 'italic', 'underline', 'strike'],
+                [{ color: [] }, { background: [] }],
+                [{ align: [] }],
+                [{ list: 'ordered' }, { list: 'bullet' }],
+                [{ indent: '-1' }, { indent: '+1' }],
+                ['blockquote', 'code-block'],
+                ['link', 'clean']
+              ]
+            }
+          });
+          quill.clipboard.dangerouslyPasteHTML({{ content | tojson }});
+          function submitQuill() {
+            document.getElementById('share-quill-hidden').value = quill.root.innerHTML;
+            document.getElementById('share-edit-form').submit();
+          }
+          document.getElementById('share-edit-form').addEventListener('submit', function(e) {
+            e.preventDefault();
+            submitQuill();
+          });
+          document.addEventListener('keydown', function(e) {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+              e.preventDefault();
+              submitQuill();
+            }
+          });
+        })();
+      </script>
+      {% elif file_ext == '.md' %}
+      <script src="{{ url_for('static', filename='vendor/marked/marked.min.js') }}?v={{ app_version }}"></script>
+      <script src="{{ url_for('static', filename='md-render.js') }}?v={{ app_version }}"></script>
+      <script>
+        const shareMdSrc = document.getElementById('share-md-source');
+        const shareMdPreview = document.getElementById('share-md-preview');
+        const shareMdContainer = document.getElementById('share-md-container');
+        const SHARE_MD_IMG_PREFIX = {{ md_img_prefix | tojson }};
+        const SHARE_MD_DOC_DIR = {{ md_doc_dir | tojson }};
+        const SHARE_PASS_QS = {{ pass_qs | tojson }};
+        const SHARE_MERMAID_URL = {{ (url_for('static', filename='vendor/mermaid/mermaid.min.js') ~ '?v=' ~ app_version) | tojson }};
+        let shareMermaidPromise = null;
+        let shareMdTimer = null;
+
+        function ensureShareMermaid() {
+          if (typeof window.mermaid !== 'undefined') return Promise.resolve();
+          if (!shareMermaidPromise) {
+            shareMermaidPromise = new Promise((resolve, reject) => {
+              const s = document.createElement('script');
+              s.src = SHARE_MERMAID_URL;
+              s.onload = () => resolve();
+              s.onerror = reject;
+              document.head.appendChild(s);
+            });
+          }
+          return shareMermaidPromise;
+        }
+
+        function renderShareMdNow() {
+          shareMdPreview.innerHTML = marked.parse(shareMdSrc.value, { gfm: true, breaks: true });
+          DHMarkdown.disableTaskCheckboxes(shareMdPreview);
+          if (SHARE_MD_IMG_PREFIX) {
+            DHMarkdown.rewriteRelativeImages(shareMdPreview, SHARE_MD_DOC_DIR, SHARE_MD_IMG_PREFIX);
+            if (SHARE_PASS_QS) {
+              shareMdPreview.querySelectorAll('img[src]').forEach(img => {
+                const s = img.getAttribute('src') || '';
+                if (s.startsWith(SHARE_MD_IMG_PREFIX) && !s.includes('?')) {
+                  img.setAttribute('src', s + SHARE_PASS_QS);
+                }
+              });
+            }
+          }
+          if (shareMdPreview.querySelector('pre > code.language-mermaid')) {
+            ensureShareMermaid().then(() => DHMarkdown.renderMermaid(shareMdPreview)).catch(() => {});
+          }
+        }
+
+        function updateShareMd() {
+          clearTimeout(shareMdTimer);
+          shareMdTimer = setTimeout(renderShareMdNow, 180);
+        }
+        shareMdSrc.addEventListener('input', updateShareMd);
+
+        function switchShareMdTab(mode) {
+          if (mode === 'split' && window.innerWidth <= 960) mode = 'write';
+          document.getElementById('tab-write').classList.toggle('active', mode === 'write');
+          document.getElementById('tab-split').classList.toggle('active', mode === 'split');
+          document.getElementById('tab-preview').classList.toggle('active', mode === 'preview');
+          shareMdContainer.classList.toggle('split', mode === 'split');
+          const pw = document.getElementById('pane-write');
+          const pp = document.getElementById('pane-preview');
+          if (mode === 'write') {
+            pw.style.display = 'flex'; pp.style.display = 'none'; shareMdSrc.focus();
+          } else if (mode === 'split') {
+            pw.style.display = 'flex'; pp.style.display = 'flex'; renderShareMdNow();
+          } else {
+            pw.style.display = 'none'; pp.style.display = 'flex'; renderShareMdNow();
+          }
+        }
+        switchShareMdTab(window.innerWidth > 960 ? 'split' : 'write');
+
+        function wrapShareMd(before, after, placeholder) {
+          const s = shareMdSrc.selectionStart, e = shareMdSrc.selectionEnd;
+          const sel = shareMdSrc.value.slice(s, e);
+          const insert = before + (sel || placeholder) + after;
+          shareMdSrc.setRangeText(insert, s, e);
+          if (sel) { shareMdSrc.selectionStart = s; shareMdSrc.selectionEnd = s + insert.length; }
+          else { shareMdSrc.selectionStart = s + before.length; shareMdSrc.selectionEnd = s + before.length + placeholder.length; }
+          shareMdSrc.focus();
+          updateShareMd();
+        }
+        function prefixShareMd(prefix) {
+          const s = shareMdSrc.selectionStart;
+          const lineStart = shareMdSrc.value.lastIndexOf('\n', s - 1) + 1;
+          const existing = shareMdSrc.value.slice(lineStart, lineStart + prefix.length);
+          if (existing === prefix) {
+            shareMdSrc.setRangeText('', lineStart, lineStart + prefix.length);
+            shareMdSrc.selectionStart = shareMdSrc.selectionEnd = s - prefix.length;
+          } else {
+            shareMdSrc.setRangeText(prefix, lineStart, lineStart);
+            shareMdSrc.selectionStart = shareMdSrc.selectionEnd = s + prefix.length;
+          }
+          shareMdSrc.focus();
+          updateShareMd();
+        }
+        function insertShareMd(text) {
+          const s = shareMdSrc.selectionStart;
+          shareMdSrc.setRangeText(text, s, s);
+          shareMdSrc.selectionStart = shareMdSrc.selectionEnd = s + text.length;
+          shareMdSrc.focus();
+          updateShareMd();
+        }
+        function insertShareLink() {
+          const s = shareMdSrc.selectionStart, e = shareMdSrc.selectionEnd;
+          const sel = shareMdSrc.value.slice(s, e) || 'länktext';
+          const url = 'https://';
+          shareMdSrc.setRangeText('[' + sel + '](' + url + ')', s, e);
+          shareMdSrc.selectionStart = s + sel.length + 3;
+          shareMdSrc.selectionEnd = s + sel.length + 3 + url.length;
+          shareMdSrc.focus();
+          updateShareMd();
+        }
+        document.addEventListener('keydown', function(e) {
+          if (e.ctrlKey || e.metaKey) {
+            const k = e.key.toLowerCase();
+            if (k === 's') { e.preventDefault(); document.getElementById('share-edit-form').submit(); }
+            if (k === 'b') { e.preventDefault(); wrapShareMd('**', '**', 'fetstil'); }
+            if (k === 'i') { e.preventDefault(); wrapShareMd('*', '*', 'kursiv'); }
+          }
+        });
+      </script>
+      {% else %}
+      <script>
+        (function() {
+          const ta = document.getElementById('share-plain-source');
+          ta.addEventListener('keydown', function(e) {
+            if (e.key === 'Tab') {
+              e.preventDefault();
+              const s = this.selectionStart, en = this.selectionEnd;
+              this.value = this.value.slice(0, s) + '  ' + this.value.slice(en);
+              this.selectionStart = this.selectionEnd = s + 2;
+            }
+          });
+          document.addEventListener('keydown', function(e) {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+              e.preventDefault();
+              document.getElementById('share-edit-form').submit();
+            }
+          });
+        })();
+      </script>
       {% endif %}
     {% endif %}
   </main>

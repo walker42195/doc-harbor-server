@@ -1,8 +1,10 @@
 """Publika delningslänkar (/s/<token>) med utgångstid, lösenord och max_views.
 
-Länkarna är alltid skrivskyddade (read-only) och validerar strikt att begärda
-sökvägar stannar innanför den delade filen/mappen, aldrig exponerar dolda
-filer/mappar (.versions, .doc-harbor*) eller databasen.
+Länkarna är skrivskyddade (read-only) som standard, men skaparen kan välja att
+tillåta uppladdning i en delad mapp (allow_upload) och/eller redigering av
+befintliga textfiler (allow_edit). Alla begärda sökvägar valideras strikt så de
+stannar innanför den delade filen/mappen och aldrig exponerar dolda filer/mappar
+(.versions, .doc-harbor*) eller databasen.
 """
 import hashlib
 import hmac
@@ -34,13 +36,15 @@ from config import (
     TEXT_EXTENSIONS, VIDEO_EXTENSIONS, public_shares_enabled, public_upload_max_bytes,
 )
 from db import get_db
-from helpers import _markdown_render, fmt_size, safe_path
+from helpers import _markdown_render, _save_version, fmt_size, safe_path
 
 bp = Blueprint("share", __name__)
 log = logging.getLogger(__name__)
 
 SHARE_MAX_PW_FAILS = 15
 SHARE_MAX_UPLOADS_WINDOW = 60
+SHARE_MAX_EDITS_WINDOW = 60
+SHARE_MAX_EDIT_BYTES = 10 * 1024 * 1024  # 10 MB text
 _EMAIL_RE = re.compile(r"^[^@\s\r\n]+@[^@\s\r\n]+\.[^@\s\r\n]+$")
 _BAD_FILENAME_CHARS = set('/\\<>:"|?*\x00')
 MEDIA_PASS_TTL = 300  # 5 minuter så bilder, PDF-visare och video-spolning hinner ladda på engångslänk
@@ -121,6 +125,26 @@ def _record_share_upload(token: str) -> None:
         _fails[("share_up_ip", _client_ip())].append(now)
 
 
+def _share_edit_blocked(token: str) -> bool:
+    now = time.monotonic()
+    with _fails_lock:
+        return (
+            _recent(("share_edit", token), now) >= SHARE_MAX_EDITS_WINDOW
+            or _recent(("share_edit_ip", _client_ip()), now) >= SHARE_MAX_EDITS_WINDOW * 2
+        )
+
+
+def _record_share_edit(token: str) -> None:
+    now = time.monotonic()
+    with _fails_lock:
+        _fails[("share_edit", token)].append(now)
+        _fails[("share_edit_ip", _client_ip())].append(now)
+
+
+def _is_editable_file(path: Path) -> bool:
+    return path.is_file() and (path.suffix.lower() in TEXT_EXTENSIONS or path.suffix == "")
+
+
 def _public_base_url() -> str:
     return (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/") or request.url_root.rstrip("/")
 
@@ -139,6 +163,11 @@ def _send_share_email(to_email: str, share_info: dict, sender: str) -> None:
     ]
     if share_info.get("label"):
         lines.append(f"Meddelande/etikett: {share_info['label']}")
+    if share_info.get("allow_edit"):
+        if share_info["is_dir"]:
+            lines.append("Du har även behörighet att redigera befintliga filer i den här mappen.")
+        else:
+            lines.append("Du har även behörighet att redigera den här filen.")
     if share_info.get("allow_upload"):
         lines.append("Du kan även ladda upp egna filer direkt till den här mappen.")
     if share_info.get("expires_at"):
@@ -162,6 +191,7 @@ def _serialize_share(row) -> dict:
     exhausted = bool(max_views is not None and view_count >= max_views)
     base = _public_base_url()
     allow_upload = bool(row["allow_upload"]) if "allow_upload" in row.keys() else False
+    allow_edit = bool(row["allow_edit"]) if "allow_edit" in row.keys() else False
     return {
         "id": row["id"],
         "token": row["token"],
@@ -170,6 +200,7 @@ def _serialize_share(row) -> dict:
         "name": row["rel"].rsplit("/", 1)[-1] if row["rel"] else "doc-harbor",
         "is_dir": bool(row["is_dir"]),
         "allow_upload": allow_upload and bool(row["is_dir"]),
+        "allow_edit": allow_edit,
         "created_by": row["created_by"],
         "created_at": row["created_at"],
         "expires_at": expires_at,
@@ -278,6 +309,7 @@ def api_create_share():
 
     label = str(data.get("label") or "").strip()[:200]
     allow_upload = bool(data.get("allow_upload")) and target.is_dir()
+    allow_edit = bool(data.get("allow_edit")) and (target.is_dir() or _is_editable_file(target))
 
     recipient_email = str(data.get("recipient_email") or "").strip()
     if recipient_email:
@@ -290,10 +322,10 @@ def api_create_share():
     conn = get_db()
     cur = conn.execute(
         """INSERT INTO share_links
-           (token, rel, is_dir, created_by, created_at, expires_at, password_hash, password_salt, max_views, view_count, label, allow_upload)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+           (token, rel, is_dir, created_by, created_at, expires_at, password_hash, password_salt, max_views, view_count, label, allow_upload, allow_edit)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
         (token, canonical_rel, 1 if target.is_dir() else 0, request.username, now,
-         expires_at, pw_hash, pw_salt, max_views, label, 1 if allow_upload else 0),
+         expires_at, pw_hash, pw_salt, max_views, label, 1 if allow_upload else 0, 1 if allow_edit else 0),
     )
     share_id = cur.lastrowid
     row = conn.execute("SELECT * FROM share_links WHERE id = ?", (share_id,)).fetchone()
@@ -454,7 +486,10 @@ def public_view(token: str, subpath: str):
     row = _get_share_row(token)
     share_info = _serialize_share(row)
 
-    reason = _check_share_active(row, allow_seen_media=False)
+    saved = request.args.get("saved") == "1"
+    allow_seen = saved and (bool(session.get(f"share_media:{row['id']}")) or _has_valid_media_pass(row))
+
+    reason = _check_share_active(row, allow_seen_media=allow_seen)
     if reason:
         return render_template("share_view.html", state=reason, share=share_info), 410
 
@@ -467,7 +502,7 @@ def public_view(token: str, subpath: str):
             filename=share_info["name"],
         )
 
-    if not _is_unlocked(row):
+    if not _is_unlocked(row, allow_media_pass=allow_seen):
         return render_template(
             "share_view.html",
             state="password",
@@ -477,8 +512,9 @@ def public_view(token: str, subpath: str):
         )
 
     shared_root, target, rel_sub = _resolve_shared_target(row, subpath)
-    _increment_view(row["id"])
-    share_info["view_count"] += 1
+    if not allow_seen:
+        _increment_view(row["id"])
+        share_info["view_count"] += 1
     pass_qs = _make_media_pass_query(row["id"], token)
 
     # Brödsmulor inuti en delad mapp
@@ -497,6 +533,7 @@ def public_view(token: str, subpath: str):
             try:
                 st = p.stat()
                 child_sub = posixpath.join(rel_sub, p.name) if rel_sub else p.name
+                editable = (not p.is_dir()) and _is_editable_file(p)
                 entries.append({
                     "name": p.name,
                     "is_dir": p.is_dir(),
@@ -506,6 +543,8 @@ def public_view(token: str, subpath: str):
                     "sub": child_sub,
                     "url": url_for("share.public_view", token=token, subpath=child_sub),
                     "download_url": (url_for("share.public_download", token=token, subpath=child_sub) + pass_qs) if p.is_file() else None,
+                    "is_editable": editable,
+                    "edit_url": (url_for("share.public_edit", token=token, subpath=child_sub) + pass_qs) if (share_info["allow_edit"] and editable) else None,
                 })
             except OSError:
                 continue
@@ -532,8 +571,14 @@ def public_view(token: str, subpath: str):
 
     # Enskild fil
     suffix = target.suffix.lower()
+    editable = _is_editable_file(target)
     media_url = (url_for("share.public_media", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_media", token=token)) + pass_qs
     download_url = (url_for("share.public_download", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_download", token=token)) + pass_qs
+    edit_url = (
+        (url_for("share.public_edit", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_edit", token=token)) + pass_qs
+        if (share_info["allow_edit"] and editable)
+        else None
+    )
     up_url = None
     if row["is_dir"]:
         parent_sub = rel_sub.rsplit("/", 1)[0] if "/" in rel_sub else ""
@@ -547,6 +592,9 @@ def public_view(token: str, subpath: str):
         size_fmt=fmt_size(target.stat().st_size),
         media_url=media_url,
         download_url=download_url,
+        edit_url=edit_url,
+        is_editable=editable,
+        saved=saved,
         up_url=up_url,
         has_mermaid=False,
     )
@@ -624,7 +672,141 @@ def public_raw(token: str, subpath: str):
     if not target.is_file() or target.suffix.lower() != ".html":
         abort(404)
     content = target.read_text(encoding="utf-8", errors="replace")
+    if "<html" not in content.lower():
+        content = (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<style>'
+            'body{margin:1rem 1.5rem;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:1rem;line-height:1.7;color:#1f2328;}'
+            'h1{font-size:1.9rem;border-bottom:1px solid #d0d7de;padding-bottom:.4rem;margin:0 0 1rem}'
+            'h2{font-size:1.4rem;border-bottom:1px solid #d0d7de;padding-bottom:.3rem;margin:1.75rem 0 .75rem}'
+            'h3{font-size:1.15rem;margin:1.5rem 0 .5rem}'
+            'p{margin:.75rem 0}a{color:#0969da}img{max-width:100%}'
+            'table{border-collapse:collapse;width:100%;margin:1rem 0}'
+            'th,td{border:1px solid #d0d7de;padding:.45rem .75rem}th{background:#f6f8fa;font-weight:600}'
+            'pre{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:1rem;overflow-x:auto}'
+            'code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.875em}'
+            'blockquote{border-left:4px solid #d0d7de;padding:.25rem 1rem;color:#57606a;margin:1rem 0}'
+            '</style></head><body>'
+            + content
+            + '</body></html>'
+        )
     return Response(content, mimetype="text/html")
+
+
+@bp.route("/s/<token>/edit", defaults={"subpath": ""}, methods=["GET", "POST"])
+@bp.route("/s/<token>/edit/<path:subpath>", methods=["GET", "POST"])
+def public_edit(token: str, subpath: str):
+    row = _get_share_row(token)
+    share_info = _serialize_share(row)
+
+    wants_json = (
+        request.headers.get("X-Requested-With") == "fetch"
+        or "application/json" in (request.headers.get("Accept") or "")
+        or request.is_json
+    )
+
+    reason = _check_share_active(row, allow_seen_media=True)
+    if reason:
+        if request.method == "POST" or wants_json:
+            return jsonify({"error": "Delningslänken är inte längre giltig."}), 410
+        return render_template("share_view.html", state=reason, share=share_info), 410
+
+    if not _is_unlocked(row, allow_media_pass=True):
+        if request.method == "POST" or wants_json:
+            return jsonify({"error": "Lösenord krävs."}), 403
+        return render_template(
+            "share_view.html",
+            state="password",
+            share=share_info,
+            next_url=request.path,
+            error=None,
+        )
+
+    if not share_info["allow_edit"]:
+        if request.method == "POST" or wants_json:
+            return jsonify({"error": "Redigering är inte tillåten för den här delningen."}), 403
+        abort(403)
+
+    shared_root, target, rel_sub = _resolve_shared_target(row, subpath)
+    if not target.is_file():
+        if request.method == "POST" or wants_json:
+            return jsonify({"error": "Filen hittades inte."}), 404
+        abort(404)
+    if not _is_editable_file(target):
+        if request.method == "POST" or wants_json:
+            return jsonify({"error": "Den här filtypen kan inte redigeras i webbläsaren."}), 400
+        abort(400)
+
+    pass_qs = _make_media_pass_query(row["id"], token)
+
+    if request.method == "POST":
+        if _share_edit_blocked(token):
+            if wants_json:
+                return jsonify({"error": "För många sparningar. Vänta en stund och försök igen."}), 429
+            return "För många sparningar. Vänta en stund och försök igen.", 429
+
+        if request.is_json:
+            data = request.get_json(silent=True) or {}
+            content = data.get("content")
+        else:
+            content = request.form.get("content")
+
+        if content is None or not isinstance(content, str):
+            if wants_json:
+                return jsonify({"error": "Innehåll saknas."}), 400
+            return "Innehåll saknas.", 400
+
+        max_edit_bytes = min(public_upload_max_bytes(), SHARE_MAX_EDIT_BYTES)
+        encoded = content.encode("utf-8")
+        if len(encoded) > max_edit_bytes:
+            msg = f"Filen är för stor (max {max_edit_bytes // (1024 * 1024)} MB)."
+            if wants_json:
+                return jsonify({"error": msg}), 413
+            return msg, 413
+
+        _save_version(target)
+        target.write_text(content, encoding="utf-8")
+        search_index.index_file(target)
+        _record_share_edit(token)
+
+        if wants_json:
+            return jsonify({
+                "success": True,
+                "size": len(encoded),
+                "size_fmt": fmt_size(len(encoded)),
+            })
+
+        view_url = url_for("share.public_view", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_view", token=token)
+        return redirect(f"{view_url}{pass_qs}&saved=1")
+
+    # GET — visa redigeringsvy
+    text = target.read_text(encoding="utf-8", errors="replace")
+    crumbs = [(shared_root.name, url_for("share.public_view", token=token))]
+    if rel_sub:
+        parts = rel_sub.split("/")
+        for idx, part in enumerate(parts):
+            sub_joined = "/".join(parts[: idx + 1])
+            crumbs.append((part, url_for("share.public_view", token=token, subpath=sub_joined)))
+
+    view_url = url_for("share.public_view", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_view", token=token)
+    save_url = (url_for("share.public_edit", token=token, subpath=rel_sub) if rel_sub else url_for("share.public_edit", token=token)) + pass_qs
+    md_img_prefix = f"/s/{quote(token, safe='')}/media/" if row["is_dir"] else ""
+    md_doc_dir = posixpath.dirname(rel_sub) if rel_sub else ""
+
+    return render_template(
+        "share_view.html",
+        state="edit",
+        share=share_info,
+        crumbs=crumbs if row["is_dir"] else [],
+        filename=target.name,
+        file_ext=target.suffix.lower(),
+        content=text,
+        view_url=view_url,
+        save_url=save_url,
+        md_img_prefix=md_img_prefix,
+        md_doc_dir=md_doc_dir,
+        pass_qs=pass_qs,
+    )
 
 
 def _unique_upload_dest(dest_dir: Path, filename: str) -> Path:
@@ -708,12 +890,15 @@ def public_upload(token: str, subpath: str):
 
         search_index.index_file(dest)
         child_sub = posixpath.join(rel_sub, dest.name) if rel_sub else dest.name
+        pass_qs_item = _make_media_pass_query(row["id"], token)
+        allow_edit = bool(row["allow_edit"]) if "allow_edit" in row.keys() else False
         uploaded.append({
             "name": dest.name,
             "size": written,
             "size_fmt": fmt_size(written),
             "url": url_for("share.public_view", token=token, subpath=child_sub),
-            "download_url": url_for("share.public_download", token=token, subpath=child_sub) + _make_media_pass_query(row["id"], token),
+            "download_url": url_for("share.public_download", token=token, subpath=child_sub) + pass_qs_item,
+            "edit_url": (url_for("share.public_edit", token=token, subpath=child_sub) + pass_qs_item) if (allow_edit and _is_editable_file(dest)) else None,
         })
 
     _record_share_upload(token)

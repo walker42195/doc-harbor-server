@@ -5,6 +5,23 @@
   let modalEl = null;
   let currentRel = '';
   let currentIsDir = false;
+  let currentCanEdit = false;
+
+  const EDITABLE_EXTS = new Set([
+    '.md', '.txt', '.ts', '.js', '.mjs', '.json', '.dart', '.py',
+    '.sh', '.bash', '.zsh', '.yaml', '.yml', '.html', '.css',
+    '.kt', '.kts', '.java', '.gradle', '.toml', '.ini', '.cfg',
+    '.xml', '.env', '.gitignore', '.lock', '.sql', '.swift',
+    '.rs', '.go', '.rb', '.php', '.c', '.cpp', '.h', '.tsx', '.jsx',
+  ]);
+
+  function isEditableRel(rel, isDir) {
+    if (isDir) return true;
+    const name = String(rel || '').split('/').pop() || '';
+    const dot = name.lastIndexOf('.');
+    if (dot <= 0) return true;
+    return EDITABLE_EXTS.has(name.slice(dot).toLowerCase());
+  }
 
   function esc(str) {
     return String(str || '').replace(/[&<>"']/g, c => ({
@@ -81,6 +98,12 @@
             <div class="dh-share-field" style="grid-column:1 / -1;">
               <label for="dh-share-email">📧 Skicka länk till e-postadress (valfritt)</label>
               <input type="email" id="dh-share-email" maxlength="254" placeholder="t.ex. mottagare@exempel.se">
+            </div>
+            <div class="dh-share-field" id="dh-share-edit-wrap" style="grid-column:1 / -1;display:none;">
+              <label style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;font-size:0.84rem;color:var(--text);margin:0.15rem 0 0;">
+                <input type="checkbox" id="dh-share-edit" style="width:auto;accent-color:var(--accent);">
+                <span id="dh-share-edit-label">✏️ Tillåt att mottagaren redigerar befintliga filer</span>
+              </label>
             </div>
             <div class="dh-share-field" id="dh-share-upload-wrap" style="grid-column:1 / -1;display:none;">
               <label style="display:flex;align-items:center;gap:0.45rem;cursor:pointer;font-size:0.84rem;color:var(--text);margin:0.15rem 0 0;">
@@ -169,6 +192,7 @@
               <span class="dh-share-badge">⏱ ${esc(fmtDate(s.expires_at))}</span>
               <span class="dh-share-badge">👁 ${esc(views)}</span>
               ${s.has_password ? '<span class="dh-share-badge">🔒 Lösenord</span>' : ''}
+              ${s.allow_edit ? '<span class="dh-share-badge">✏️ Redigering</span>' : ''}
               ${s.allow_upload ? '<span class="dh-share-badge">📤 Uppladdning</span>' : ''}
             </div>
           </div>
@@ -201,6 +225,8 @@
     const emailVal = document.getElementById('dh-share-email').value.trim();
     const uploadCb = document.getElementById('dh-share-upload');
     const allowUpload = Boolean(currentIsDir && uploadCb && uploadCb.checked);
+    const editCb = document.getElementById('dh-share-edit');
+    const allowEdit = Boolean(currentCanEdit && editCb && editCb.checked);
 
     const payload = {
       rel: currentRel,
@@ -210,6 +236,7 @@
       label: labelVal,
       recipient_email: emailVal || null,
       allow_upload: allowUpload,
+      allow_edit: allowEdit,
     };
     try {
       const res = await fetch('/api/shares', {
@@ -227,12 +254,18 @@
       document.getElementById('dh-share-label').value = '';
       document.getElementById('dh-share-email').value = '';
       if (uploadCb) uploadCb.checked = false;
+      if (editCb) editCb.checked = false;
 
       const createdBox = document.getElementById('dh-share-created');
       const createdMsg = document.getElementById('dh-share-created-msg');
       const urlInput = document.getElementById('dh-share-new-url');
       urlInput.value = data.share.url;
-      let msg = data.share.allow_upload ? '✓ Delningslänk skapad (med uppladdning)' : '✓ Delningslänk skapad (skrivskyddad)';
+      let perms = [];
+      if (data.share.allow_edit) perms.push('redigering');
+      if (data.share.allow_upload) perms.push('uppladdning');
+      let msg = perms.length
+        ? `✓ Delningslänk skapad (med ${perms.join(' & ')})`
+        : '✓ Delningslänk skapad (skrivskyddad)';
       if (data.email_sent && data.email_to) {
         msg += ` och skickad till ${data.email_to}`;
       }
@@ -252,9 +285,20 @@
     ensureModal();
     currentRel = String(rel || '').replace(/^\/+/, '');
     currentIsDir = Boolean(isDir);
+    currentCanEdit = isEditableRel(currentRel, currentIsDir);
     document.getElementById('dh-share-title').textContent = '🔗 Dela: ' + (displayName || currentRel.split('/').pop() || currentRel);
     document.getElementById('dh-share-err').textContent = '';
     document.getElementById('dh-share-created').style.display = 'none';
+    const editWrap = document.getElementById('dh-share-edit-wrap');
+    const editCb = document.getElementById('dh-share-edit');
+    const editLbl = document.getElementById('dh-share-edit-label');
+    if (editWrap) editWrap.style.display = currentCanEdit ? 'block' : 'none';
+    if (editCb) editCb.checked = false;
+    if (editLbl) {
+      editLbl.textContent = currentIsDir
+        ? '✏️ Tillåt att mottagaren redigerar befintliga filer i mappen'
+        : '✏️ Tillåt att mottagaren redigerar den här filen';
+    }
     const upWrap = document.getElementById('dh-share-upload-wrap');
     const upCb = document.getElementById('dh-share-upload');
     if (upWrap) upWrap.style.display = currentIsDir ? 'block' : 'none';
